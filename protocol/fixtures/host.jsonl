@@ -1,0 +1,9 @@
+{"t":"ping","v":1}
+{"t":"display","v":1,"asleep":true}
+{"t":"np.track","v":1,"state":"playing","title":"ANH LÀ THẰNG TỒI","artist":"Phung Khanh Linh","album":"GIỮA MỘT VẠN NGƯỜI","app":"Octave","dur_ms":249000,"pos_ms":12500,"art":3}
+{"t":"np.track","v":1,"state":"idle","title":"","artist":"","album":"","app":"","dur_ms":0,"pos_ms":0,"art":0}
+{"t":"np.vol","v":1,"level":44,"muted":false}
+{"t":"np.vol","v":1,"level":null,"muted":false}
+{"t":"np.art","v":1,"id":3,"len":6,"ofs":0,"d":"/9j/4AAQ"}
+{"t":"debug.snap","v":1}
+{"t":"debug.tap","v":1,"x":240,"y":394}

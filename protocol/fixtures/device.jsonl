@@ -1,0 +1,9 @@
+{"t":"ready","v":1,"fw":"0.1.0"}
+{"t":"cmd","v":1,"action":"toggle"}
+{"t":"cmd","v":1,"action":"next"}
+{"t":"cmd","v":1,"action":"prev"}
+{"t":"cmd","v":1,"action":"vol_up"}
+{"t":"cmd","v":1,"action":"vol_down"}
+{"t":"log","v":1,"msg":"art_decode_failed"}
+{"t":"debug.row","v":1,"y":0,"d":"AAA="}
+{"t":"np.art_ack","v":1,"id":3,"ofs":0,"ok":true}

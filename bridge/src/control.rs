@@ -1,0 +1,142 @@
+//! Debug control of a running bridge: `deskscreen-bridge snapshot|tap` drop a
+//! request file that the bridge picks up on its next tick.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use base64::Engine;
+
+pub const SCREEN: u32 = 480;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    Snapshot(PathBuf),
+    Tap { x: u16, y: u16 },
+}
+
+pub fn encode(request: &Request) -> String {
+    match request {
+        Request::Snapshot(path) => format!("snap {}", path.display()),
+        Request::Tap { x, y } => format!("tap {x} {y}"),
+    }
+}
+
+pub fn parse(text: &str) -> Option<Request> {
+    let text = text.trim();
+    if let Some(path) = text.strip_prefix("snap ") {
+        return Some(Request::Snapshot(PathBuf::from(path)));
+    }
+    let mut parts = text.strip_prefix("tap ")?.split_whitespace();
+    let x = parts.next()?.parse().ok()?;
+    let y = parts.next()?.parse().ok()?;
+    (x < SCREEN as u16 && y < SCREEN as u16 && parts.next().is_none())
+        .then_some(Request::Tap { x, y })
+}
+
+pub fn request_file(support_dir: &Path) -> PathBuf {
+    support_dir.join("control.req")
+}
+
+pub fn submit(support_dir: &Path, request: &Request) -> io::Result<()> {
+    fs::create_dir_all(support_dir)?;
+    fs::write(request_file(support_dir), encode(request))
+}
+
+/// Take a pending request, if any.
+pub fn take(support_dir: &Path) -> Option<Request> {
+    let path = request_file(support_dir);
+    let text = fs::read_to_string(&path).ok()?;
+    let _ = fs::remove_file(&path);
+    parse(&text)
+}
+
+/// Collects `debug.row`s into an image.
+pub struct Snapshot {
+    pub out: PathBuf,
+    rows: Vec<Option<Vec<u8>>>,
+}
+
+impl Snapshot {
+    pub fn new(out: PathBuf) -> Self {
+        Self {
+            out,
+            rows: vec![None; SCREEN as usize],
+        }
+    }
+
+    /// Returns true once every row has arrived.
+    pub fn add_row(&mut self, y: u16, base64_rgb565: &str) -> bool {
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(base64_rgb565) else {
+            return false;
+        };
+        if let Some(row) = self.rows.get_mut(usize::from(y))
+            && bytes.len() == SCREEN as usize * 2
+        {
+            *row = Some(bytes);
+        }
+        self.rows.iter().all(Option::is_some)
+    }
+
+    pub fn to_image(&self) -> image::RgbImage {
+        image::RgbImage::from_fn(SCREEN, SCREEN, |x, y| {
+            let Some(row) = &self.rows[y as usize] else {
+                return image::Rgb([255, 0, 255]);
+            };
+            let i = x as usize * 2;
+            rgb565_to_rgb(u16::from_le_bytes([row[i], row[i + 1]]))
+        })
+    }
+}
+
+pub fn rgb565_to_rgb(pixel: u16) -> image::Rgb<u8> {
+    let r = (pixel >> 11) & 0x1F;
+    let g = (pixel >> 5) & 0x3F;
+    let b = pixel & 0x1F;
+    image::Rgb([
+        (r * 255 / 31) as u8,
+        (g * 255 / 63) as u8,
+        (b * 255 / 31) as u8,
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_round_trip() {
+        for request in [
+            Request::Snapshot("/tmp/a b.png".into()),
+            Request::Tap { x: 240, y: 394 },
+        ] {
+            assert_eq!(parse(&encode(&request)), Some(request));
+        }
+        assert_eq!(parse("tap 480 0"), None);
+        assert_eq!(parse("tap 1"), None);
+        assert_eq!(parse("rm -rf"), None);
+    }
+
+    #[test]
+    fn converts_rgb565() {
+        assert_eq!(rgb565_to_rgb(0xF800), image::Rgb([255, 0, 0]));
+        assert_eq!(rgb565_to_rgb(0x07E0), image::Rgb([0, 255, 0]));
+        assert_eq!(rgb565_to_rgb(0x001F), image::Rgb([0, 0, 255]));
+        assert_eq!(rgb565_to_rgb(0xFFFF), image::Rgb([255, 255, 255]));
+    }
+
+    #[test]
+    fn snapshot_completes_when_every_row_arrives() {
+        let mut snapshot = Snapshot::new("/tmp/x.png".into());
+        let row = base64::engine::general_purpose::STANDARD.encode([0xFF_u8; 960]);
+        for y in 0..479 {
+            assert!(!snapshot.add_row(y, &row));
+        }
+        assert!(!snapshot.add_row(0, "short"));
+        assert!(snapshot.add_row(479, &row));
+        assert_eq!(
+            snapshot.to_image().get_pixel(10, 10),
+            &image::Rgb([255, 255, 255])
+        );
+    }
+}
