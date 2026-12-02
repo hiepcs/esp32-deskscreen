@@ -147,6 +147,67 @@ void test_touch_wakes_and_is_swallowed_only_when_off() {
   TEST_ASSERT_FALSE(light.on(3000 + kTouchWakeMs));
 }
 
+void test_backlight_rules_can_be_turned_off() {
+  BacklightRules keep_on;
+  keep_on.off_when_idle = false;
+  keep_on.off_when_display_asleep = false;
+  keep_on.off_when_offline = false;
+  Backlight light;
+  light.set_rules(keep_on);
+  light.host_line(1000);
+  light.set_playback(Playback::idle);
+  light.set_display_asleep(true);
+  TEST_ASSERT_TRUE(light.on(1000));
+  TEST_ASSERT_TRUE(light.on(1000 + kBacklightOfflineGraceMs * 10));
+}
+
+void test_backlight_rules_are_independent() {
+  BacklightRules only_sleep;
+  only_sleep.off_when_idle = false;
+  only_sleep.off_when_offline = false;
+  Backlight light;
+  light.set_rules(only_sleep);
+  light.host_line(1000);
+  light.set_playback(Playback::idle);
+  TEST_ASSERT_TRUE(light.on(1000));
+  light.set_display_asleep(true);
+  TEST_ASSERT_FALSE(light.on(1000));
+}
+
+void test_stale_host_state_doesnt_keep_screen_dark_when_offline_rule_is_off() {
+  // Idle/asleep were reported, then the Mac vanished: with "off when offline"
+  // disabled the screen comes back rather than staying dark on stale state.
+  BacklightRules rules;
+  rules.off_when_offline = false;
+  Backlight light;
+  light.set_rules(rules);
+  light.host_line(1000);
+  light.set_playback(Playback::idle);
+  TEST_ASSERT_FALSE(light.on(2000));
+  TEST_ASSERT_TRUE(light.on(1000 + kBacklightOfflineGraceMs));
+}
+
+void test_flip_maps_points_and_rects() {
+  TEST_ASSERT_EQUAL_INT(479, Flip::point(0, 480));
+  TEST_ASSERT_EQUAL_INT(0, Flip::point(479, 480));
+  TEST_ASSERT_EQUAL_INT(240, Flip::point(Flip::point(240, 480), 480));
+  // A block spanning x 10..19 lands at 460..469.
+  TEST_ASSERT_EQUAL_INT(460, Flip::rect_origin(19, 480));
+}
+
+void test_rotate_block_180() {
+  // 3×2 block: rows [1 2 3][4 5 6] rotated 180° = [6 5 4][3 2 1].
+  uint16_t block[] = {1, 2, 3, 4, 5, 6};
+  rotate_block_180(block, 6);
+  const uint16_t expected[] = {6, 5, 4, 3, 2, 1};
+  TEST_ASSERT_EQUAL_UINT16_ARRAY(expected, block, 6);
+  uint16_t odd[] = {1, 2, 3};
+  rotate_block_180(odd, 3);
+  const uint16_t odd_expected[] = {3, 2, 1};
+  TEST_ASSERT_EQUAL_UINT16_ARRAY(odd_expected, odd, 3);
+  rotate_block_180(odd, 0);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_format_time);
@@ -162,5 +223,10 @@ int main(int, char**) {
   RUN_TEST(test_backlight_off_when_display_sleeps);
   RUN_TEST(test_backlight_off_after_offline_grace);
   RUN_TEST(test_touch_wakes_and_is_swallowed_only_when_off);
+  RUN_TEST(test_backlight_rules_can_be_turned_off);
+  RUN_TEST(test_backlight_rules_are_independent);
+  RUN_TEST(test_stale_host_state_doesnt_keep_screen_dark_when_offline_rule_is_off);
+  RUN_TEST(test_flip_maps_points_and_rects);
+  RUN_TEST(test_rotate_block_180);
   return UNITY_END();
 }

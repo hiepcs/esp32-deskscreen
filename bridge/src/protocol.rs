@@ -66,6 +66,9 @@ pub enum HostMessage {
     /// Debug: a synthetic 120 ms touch at (x, y).
     #[serde(rename = "debug.tap")]
     DebugTap { x: u16, y: u16 },
+    /// Debug: a synthetic 250 ms drag from (x1, y1) to (x2, y2).
+    #[serde(rename = "debug.swipe")]
+    DebugSwipe { x1: u16, y1: u16, x2: u16, y2: u16 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

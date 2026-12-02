@@ -13,12 +13,14 @@ pub const SCREEN: u32 = 480;
 pub enum Request {
     Snapshot(PathBuf),
     Tap { x: u16, y: u16 },
+    Swipe { x1: u16, y1: u16, x2: u16, y2: u16 },
 }
 
 pub fn encode(request: &Request) -> String {
     match request {
         Request::Snapshot(path) => format!("snap {}", path.display()),
         Request::Tap { x, y } => format!("tap {x} {y}"),
+        Request::Swipe { x1, y1, x2, y2 } => format!("swipe {x1} {y1} {x2} {y2}"),
     }
 }
 
@@ -27,11 +29,16 @@ pub fn parse(text: &str) -> Option<Request> {
     if let Some(path) = text.strip_prefix("snap ") {
         return Some(Request::Snapshot(PathBuf::from(path)));
     }
-    let mut parts = text.strip_prefix("tap ")?.split_whitespace();
-    let x = parts.next()?.parse().ok()?;
-    let y = parts.next()?.parse().ok()?;
-    (x < SCREEN as u16 && y < SCREEN as u16 && parts.next().is_none())
-        .then_some(Request::Tap { x, y })
+    let (kind, rest) = text.split_once(' ')?;
+    let numbers: Vec<u16> = rest
+        .split_whitespace()
+        .map(|part| part.parse().ok().filter(|n| u32::from(*n) < SCREEN))
+        .collect::<Option<_>>()?;
+    match (kind, numbers.as_slice()) {
+        ("tap", &[x, y]) => Some(Request::Tap { x, y }),
+        ("swipe", &[x1, y1, x2, y2]) => Some(Request::Swipe { x1, y1, x2, y2 }),
+        _ => None,
+    }
 }
 
 pub fn request_file(support_dir: &Path) -> PathBuf {
@@ -109,11 +116,18 @@ mod tests {
         for request in [
             Request::Snapshot("/tmp/a b.png".into()),
             Request::Tap { x: 240, y: 394 },
+            Request::Swipe {
+                x1: 400,
+                y1: 240,
+                x2: 80,
+                y2: 240,
+            },
         ] {
             assert_eq!(parse(&encode(&request)), Some(request));
         }
         assert_eq!(parse("tap 480 0"), None);
         assert_eq!(parse("tap 1"), None);
+        assert_eq!(parse("swipe 1 2 3"), None);
         assert_eq!(parse("rm -rf"), None);
     }
 

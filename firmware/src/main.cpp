@@ -68,9 +68,13 @@ bool was_connected = false;
 bool backlight_applied = false;
 bool backlight_known = false;
 bool swallowing_touch = false;
-// debug.tap: a synthetic press, held until this time.
-uint32_t injected_tap_until_ms = 0;
-lv_point_t injected_tap_point{};
+// debug.tap / debug.swipe: a synthetic press moving from `from` to `to`.
+struct InjectedGesture {
+  uint32_t start_ms = 0;
+  uint32_t duration_ms = 0;
+  lv_point_t from{};
+  lv_point_t to{};
+} injected;
 uint32_t last_ready_ms = 0;
 std::string serial_line;
 // UART receive errors, counted in the driver's event task, reported from loop.
@@ -78,6 +82,50 @@ volatile uint32_t uart_errors[6] = {0, 0, 0, 0, 0, 0};
 uint32_t reported_uart_errors = 0;
 bool discarding_line = false;
 Preferences prefs;
+
+// ---- Settings (persisted in NVS namespace "deskscreen") --------------------
+struct Settings {
+  bool flip = false;
+  desk::BacklightRules backlight;
+} settings;
+
+enum class SettingId { flip, off_idle, off_sleep, off_offline };
+
+struct SettingDef {
+  SettingId id;
+  const char* key;  // NVS key, max 15 chars
+  const char* title;
+  const char* detail;
+};
+
+// Add settings here; each becomes a row on the Settings page.
+constexpr std::array<SettingDef, 4> kSettings{{
+    {SettingId::flip, "flip", "Flip screen",
+     "Turn the picture upside down"},
+    {SettingId::off_idle, "off_idle", "Screen off when idle",
+     "After 10 minutes with nothing playing"},
+    {SettingId::off_sleep, "off_sleep", "Screen off with Mac display",
+     "When the Mac's display goes to sleep"},
+    {SettingId::off_offline, "off_offline", "Screen off when offline",
+     "30 seconds after losing the Mac"},
+}};
+
+bool& setting_value(SettingId id) {
+  switch (id) {
+    case SettingId::flip: return settings.flip;
+    case SettingId::off_idle: return settings.backlight.off_when_idle;
+    case SettingId::off_sleep: return settings.backlight.off_when_display_asleep;
+    case SettingId::off_offline: return settings.backlight.off_when_offline;
+  }
+  return settings.flip;
+}
+
+void load_settings() {
+  for (const SettingDef& def : kSettings) {
+    bool& value = setting_value(def.id);
+    if (prefs.isKey(def.key)) value = prefs.getBool(def.key, value);
+  }
+}
 DynamicJsonDocument doc(4096);
 
 // Two PSRAM buffers so a new cover is decoded off-screen, then swapped in.
@@ -113,13 +161,15 @@ struct MusicPage {
 
 // ---- Pages -----------------------------------------------------------------
 void build_music_page(lv_obj_t* tile);
+void build_settings_page(lv_obj_t* tile);
 
 struct Page {
   const char* id;
   void (*build)(lv_obj_t* tile);
 };
 // Add pages here; each becomes one horizontal tile, in this order.
-constexpr std::array<Page, 1> kPages{{{"music", build_music_page}}};
+constexpr std::array<Page, 2> kPages{{{"music", build_music_page},
+                                      {"settings", build_settings_page}}};
 std::array<lv_obj_t*, kPages.size()> tiles{};
 
 // ---- Serial out ------------------------------------------------------------
@@ -160,15 +210,27 @@ void flush_display(lv_disp_drv_t* display, const lv_area_t* area,
                    lv_color_t* colors) {
   const uint32_t w = area->x2 - area->x1 + 1;
   const uint32_t h = area->y2 - area->y1 + 1;
-  gfx->draw16bitRGBBitmap(area->x1, area->y1,
-                          reinterpret_cast<uint16_t*>(&colors->full), w, h);
+  auto* pixels = reinterpret_cast<uint16_t*>(&colors->full);
+  if (settings.flip) {
+    // Reversing the block rotates it 180°; it then lands mirrored on screen.
+    desk::rotate_block_180(pixels, w * h);
+    gfx->draw16bitRGBBitmap(desk::Flip::rect_origin(area->x2, kWidth),
+                            desk::Flip::rect_origin(area->y2, kHeight), pixels,
+                            w, h);
+  } else {
+    gfx->draw16bitRGBBitmap(area->x1, area->y1, pixels, w, h);
+  }
   lv_disp_flush_ready(display);
 }
 
 void read_touch(lv_indev_drv_t*, lv_indev_data_t* data) {
-  if (static_cast<int32_t>(injected_tap_until_ms - millis()) > 0) {
+  const uint32_t since = millis() - injected.start_ms;
+  if (injected.duration_ms > 0 && since < injected.duration_ms) {
     data->state = LV_INDEV_STATE_PRESSED;
-    data->point = injected_tap_point;
+    data->point.x = injected.from.x + (injected.to.x - injected.from.x) *
+                                          int32_t(since) / int32_t(injected.duration_ms);
+    data->point.y = injected.from.y + (injected.to.y - injected.from.y) *
+                                          int32_t(since) / int32_t(injected.duration_ms);
     return;
   }
   touch.read();
@@ -184,8 +246,12 @@ void read_touch(lv_indev_drv_t*, lv_indev_data_t* data) {
     return;
   }
   data->state = LV_INDEV_STATE_PRESSED;
-  data->point.x = kWidth - 1 - touch.points[0].x;
-  data->point.y = kHeight - 1 - touch.points[0].y;
+  // The GT911 is mounted rotated 180° relative to the panel, so the normal
+  // orientation mirrors both axes and the flipped one uses raw coordinates.
+  const int x = touch.points[0].x;
+  const int y = touch.points[0].y;
+  data->point.x = settings.flip ? x : desk::Flip::point(x, kWidth);
+  data->point.y = settings.flip ? y : desk::Flip::point(y, kHeight);
 }
 
 void update_backlight() {
@@ -566,6 +632,100 @@ void apply_art_chunk(JsonObjectConst chunk) {
   send_art_ack(id, offset, true);
 }
 
+// ---- Settings page ---------------------------------------------------------
+struct SettingRow {
+  lv_obj_t* toggle = nullptr;
+};
+std::array<SettingRow, kSettings.size()> setting_rows{};
+lv_obj_t* settings_status = nullptr;
+
+void refresh_settings_status(bool connected) {
+  if (settings_status == nullptr) return;
+  lv_label_set_text_fmt(settings_status, "deskscreen %s  ·  %s",
+                        kFirmwareVersion,
+                        connected ? "connected to Mac" : "Mac offline");
+}
+
+void apply_settings() {
+  backlight.set_rules(settings.backlight);
+  for (size_t i = 0; i < kSettings.size(); ++i) {
+    lv_obj_t* toggle = setting_rows[i].toggle;
+    if (setting_value(kSettings[i].id)) {
+      lv_obj_add_state(toggle, LV_STATE_CHECKED);
+    } else {
+      lv_obj_clear_state(toggle, LV_STATE_CHECKED);
+    }
+  }
+}
+
+void on_setting_row(lv_event_t* event) {
+  const size_t index = reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
+  const SettingDef& def = kSettings[index];
+  bool& value = setting_value(def.id);
+  value = !value;
+  prefs.putBool(def.key, value);
+  apply_settings();
+  if (def.id == SettingId::flip) {
+    // Every pixel moves, so redraw everything.
+    lv_obj_invalidate(lv_scr_act());
+    lv_obj_invalidate(lv_layer_top());
+  }
+}
+
+void build_settings_page(lv_obj_t* tile) {
+  lv_obj_t* heading = make_label(tile, &font_title_28, kInk, "Settings");
+  lv_obj_set_pos(heading, 24, 16);
+
+  lv_obj_t* list = make_plain(tile);
+  lv_obj_set_size(list, kWidth, kHeight - 72 - 24);
+  lv_obj_set_pos(list, 0, 72);
+  lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_scroll_dir(list, LV_DIR_VER);
+  lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_OFF);
+  lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_hor(list, 16, 0);
+  lv_obj_set_style_pad_row(list, 8, 0);
+
+  for (size_t i = 0; i < kSettings.size(); ++i) {
+    lv_obj_t* row = make_plain(list);
+    lv_obj_set_size(row, lv_pct(100), 76);
+    lv_obj_set_style_bg_color(row, lv_color_hex(kSurface), 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(row, lv_color_hex(kFaint), LV_STATE_PRESSED);
+    lv_obj_set_style_radius(row, 12, 0);
+    lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+    // Let vertical drags scroll the list and horizontal ones change page.
+    lv_obj_add_flag(row, LV_OBJ_FLAG_SCROLL_CHAIN);
+    lv_obj_add_event_cb(row, on_setting_row, LV_EVENT_CLICKED,
+                        reinterpret_cast<void*>(static_cast<uintptr_t>(i)));
+
+    lv_obj_t* title = make_label(row, &font_body_18, kInk, kSettings[i].title);
+    lv_obj_set_pos(title, 16, 12);
+    lv_obj_t* detail =
+        make_label(row, &font_small_14, kMuted, kSettings[i].detail);
+    lv_obj_set_pos(detail, 16, 42);
+
+    lv_obj_t* toggle = lv_switch_create(row);
+    lv_obj_set_size(toggle, 56, 30);
+    lv_obj_align(toggle, LV_ALIGN_RIGHT_MID, -16, 0);
+    lv_obj_clear_flag(toggle, LV_OBJ_FLAG_CLICKABLE);  // the row handles taps
+    lv_obj_set_style_bg_color(toggle, lv_color_hex(kFaint), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(toggle, lv_color_hex(kInk),
+                              LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(toggle, lv_color_hex(kMuted), LV_PART_KNOB);
+    lv_obj_set_style_bg_color(toggle, lv_color_hex(kBg),
+                              LV_PART_KNOB | LV_STATE_CHECKED);
+    lv_obj_set_style_pad_all(toggle, -3, LV_PART_KNOB);
+    lv_obj_set_style_anim_time(toggle, 0, 0);
+    setting_rows[i].toggle = toggle;
+  }
+
+  settings_status = make_label(list, &font_small_14, kMuted, "");
+  lv_obj_set_style_pad_top(settings_status, 8, 0);
+  lv_obj_set_style_pad_left(settings_status, 4, 0);
+  refresh_settings_status(false);
+}
+
 // ---- Shell -----------------------------------------------------------------
 void render_dots() {
   const lv_obj_t* active = lv_tileview_get_tile_act(tileview);
@@ -600,8 +760,10 @@ void build_shell() {
   lv_obj_set_style_bg_color(tileview, lv_color_hex(kBg), 0);
   lv_obj_set_scrollbar_mode(tileview, LV_SCROLLBAR_MODE_OFF);
   for (size_t i = 0; i < kPages.size(); ++i) {
-    tiles[i] = lv_tileview_add_tile(tileview, static_cast<uint8_t>(i), 0,
-                                    LV_DIR_LEFT | LV_DIR_RIGHT);
+    lv_dir_t dir = LV_DIR_NONE;
+    if (i > 0) dir |= LV_DIR_LEFT;
+    if (i + 1 < kPages.size()) dir |= LV_DIR_RIGHT;
+    tiles[i] = lv_tileview_add_tile(tileview, static_cast<uint8_t>(i), 0, dir);
     lv_obj_clear_flag(tiles[i], LV_OBJ_FLAG_SCROLLABLE);
     kPages[i].build(tiles[i]);
   }
@@ -631,6 +793,8 @@ void build_shell() {
 
   saved_page =
       prefs.isKey("page") ? prefs.getString("page") : String(kPages[0].id);
+  // Tiles have no size until layout runs; scrolling to one before that is a no-op.
+  lv_obj_update_layout(tileview);
   for (size_t i = 0; i < kPages.size(); ++i) {
     if (saved_page == kPages[i].id) {
       lv_obj_set_tile(tileview, tiles[i], LV_ANIM_OFF);
@@ -646,6 +810,7 @@ void apply_connection(bool connected) {
     lv_obj_clear_flag(offline_badge, LV_OBJ_FLAG_HIDDEN);
   }
   set_controls_enabled(connected);
+  refresh_settings_status(connected);
 }
 
 // ---- Debug -----------------------------------------------------------------
@@ -700,9 +865,17 @@ void handle_line(std::string& line) {
     }
     send_log(found.c_str());
   } else if (strcmp(type, "debug.tap") == 0) {
-    injected_tap_point.x = doc["x"] | 0;
-    injected_tap_point.y = doc["y"] | 0;
-    injected_tap_until_ms = millis() + 120;
+    injected.from.x = injected.to.x = doc["x"] | 0;
+    injected.from.y = injected.to.y = doc["y"] | 0;
+    injected.start_ms = millis();
+    injected.duration_ms = 120;
+  } else if (strcmp(type, "debug.swipe") == 0) {
+    injected.from.x = doc["x1"] | 0;
+    injected.from.y = doc["y1"] | 0;
+    injected.to.x = doc["x2"] | 0;
+    injected.to.y = doc["y2"] | 0;
+    injected.start_ms = millis();
+    injected.duration_ms = 250;
   }
   // "ping" and unknown types only refresh the connection.
 }
@@ -767,6 +940,7 @@ void setup() {
   start_serial_on_core0();
   serial_line.reserve(kMaxLineBytes);
   prefs.begin("deskscreen", false);
+  load_settings();
 
   pinMode(kBacklightPin, OUTPUT);
   digitalWrite(kBacklightPin, LOW);
@@ -803,6 +977,7 @@ void setup() {
   lv_indev_drv_register(&input_driver);
 
   build_shell();
+  apply_settings();
   apply_connection(false);
   lv_timer_handler();
   update_backlight();

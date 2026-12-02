@@ -32,6 +32,8 @@ pages can add messages without breaking older peers.
 | `np.art` | `id`, `len`, `ofs`, `d` | One chunk of baseline JPEG album art (≤ 96 KB total). `d` is base64 of at most 3072 raw bytes. Chunks are sent in order; the image is complete when `ofs + decoded(d).len == len`. |
 | `debug.snap` | — | Debug: stream the framebuffer back as 480 `debug.row` lines (~6 s). |
 | `debug.tap` | `x`, `y` | Debug: a synthetic 120 ms touch at screen coordinates. |
+| `debug.swipe` | `x1`, `y1`, `x2`, `y2` | Debug: a synthetic 250 ms drag. |
+| `debug.i2c` | — | Debug: device replies with a `log` listing I²C addresses that respond. |
 
 ### `np.track`
 

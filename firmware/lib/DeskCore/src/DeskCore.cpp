@@ -132,7 +132,19 @@ bool Backlight::wants_off(uint32_t now_ms) const {
   // Before the first host line, `last_host_ms_` is 0 = boot time.
   const bool long_offline =
       now_ms - last_host_ms_ >= kBacklightOfflineGraceMs;
-  return long_offline || display_asleep_ || playback_ == Playback::idle;
+  // Asleep/idle come from the host, so they only count while it's connected.
+  return (rules_.off_when_offline && long_offline) ||
+         (rules_.off_when_display_asleep && display_asleep_ && !long_offline) ||
+         (rules_.off_when_idle && playback_ == Playback::idle && !long_offline);
+}
+
+void rotate_block_180(uint16_t* pixels, size_t count) {
+  for (size_t i = 0, j = count; i + 1 < j; ++i) {
+    --j;
+    const uint16_t tmp = pixels[i];
+    pixels[i] = pixels[j];
+    pixels[j] = tmp;
+  }
 }
 
 bool Backlight::on(uint32_t now_ms) const {

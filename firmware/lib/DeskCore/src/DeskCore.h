@@ -55,8 +55,26 @@ class ArtAssembler {
   std::vector<uint8_t> data_;
 };
 
+// Which conditions turn the backlight off. All on by default.
+struct BacklightRules {
+  bool off_when_idle = true;
+  bool off_when_display_asleep = true;
+  bool off_when_offline = true;
+};
+
+// 180° flip: maps a point between panel and logical coordinates (its own
+// inverse), and the top-left of a rectangle drawn flipped.
+struct Flip {
+  static int point(int value, int size) { return size - 1 - value; }
+  static int rect_origin(int far_edge, int size) { return size - 1 - far_edge; }
+};
+
+// Reverses a w×h pixel block in place = the same block rotated 180°.
+void rotate_block_180(uint16_t* pixels, size_t count);
+
 class Backlight {
  public:
+  void set_rules(const BacklightRules& rules) { rules_ = rules; }
   void host_line(uint32_t now_ms);
   void set_display_asleep(bool asleep) { display_asleep_ = asleep; }
   void set_playback(Playback playback) { playback_ = playback; }
@@ -66,6 +84,7 @@ class Backlight {
   bool on(uint32_t now_ms) const;
 
  private:
+  BacklightRules rules_;
   bool has_host_ = false;
   uint32_t last_host_ms_ = 0;
   bool display_asleep_ = false;

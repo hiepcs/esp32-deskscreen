@@ -12,6 +12,7 @@ Board"). The serial findings below are new to deskscreen.
 | Panel | 480×480 IPS, ST7701, 16-bit parallel RGB565 |
 | Touch | GT911 on I²C SDA 19 / SCL 45, rotated 180° (`x = 479 - x`, `y = 479 - y`) |
 | Backlight | GPIO38, on/off only (PWM breaks serial on this stack) |
+| Motion sensor | None. The I²C bus (`debug.i2c`) answers only at 0x14 and 0x5D, both the GT911 |
 | USB | CH340 (`1a86:7523`), handled by macOS's built-in `AppleUSBCHCOM` driver |
 
 ## Display: do not change these
@@ -44,6 +45,13 @@ Board"). The serial findings below are new to deskscreen.
    The saved page is written only when it really changes.
 6. Boot ROM and Arduino core log lines (`ESP-ROM…`, `[E][…]`) share the serial
    port. The bridge ignores any line that doesn't start with `{`.
+
+## Flip (180°)
+
+`flush_display` reverses each LVGL block in place, which rotates it 180°, and
+draws it at the mirrored position. Touch normally mirrors both axes because
+the GT911 is mounted rotated; when flipped it uses the raw coordinates.
+Injected `debug.tap`/`debug.swipe` points are logical and bypass this mapping.
 
 ## Flashing
 

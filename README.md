@@ -1,9 +1,12 @@
 # deskscreen
 
 A desk display for the Mac, on a Guition ESP32-S3-4848S040 (4", 480×480, touch).
-The screen is a set of pages you swipe between. The first page is **Music**:
-what's playing on the Mac (Octave, Music, Spotify, a browser…), with album art,
-progress, previous / play-pause / next and system volume.
+The screen is a set of pages you swipe between:
+
+- **Music**: what's playing on the Mac (Octave, Music, Spotify, a browser…),
+  with album art, progress, previous / play-pause / next and system volume.
+- **Settings** (swipe left): flip the screen 180° for mounting upside down, and
+  choose which conditions turn the screen off. Saved on the board.
 
 ```
 firmware/   ESP32 firmware (PlatformIO, LVGL 8.4) — page shell + Music page
@@ -34,7 +37,11 @@ Logs: `~/Library/Logs/deskscreen/bridge.log`. Remove with
 - **Idle:** paused for 10 minutes (or nothing playing) → "Nothing playing".
 - **Offline:** no message from the Mac for 6 s → "offline" badge, buttons greyed out.
 - **Backlight off:** when idle, when the Mac's display sleeps, or 30 s after
-  going offline. A touch wakes it for 30 s; that first touch doesn't press anything.
+  going offline. Each rule can be switched off in Settings. A touch wakes the
+  screen for 30 s; that first touch doesn't press anything.
+- **Flip:** the board has no motion sensor (I²C scan finds only the GT911
+  touch controller), so turning the screen upside down is a setting.
+- The screen reopens on the last page you were on.
 - Text is reduced to the font's characters: Latin + Vietnamese. Others become `?`.
 
 ## Development
@@ -44,10 +51,14 @@ cargo test                      # bridge: protocol, session rules, text, art, ou
 cd firmware && pio test -e native   # device logic: backlight, art assembly, base64, time
 deskscreen-bridge snapshot out.png  # what the panel shows right now (bridge running)
 deskscreen-bridge tap 240 394       # simulate a touch (this one is play/pause)
+deskscreen-bridge swipe 400 200 60 200   # simulate a drag (this one: Music → Settings)
 ```
 
 To add a page: write a `build_<page>(lv_obj_t* tile)` in `firmware/src/main.cpp`,
 add it to `kPages`, and give its messages their own `t` prefix (`np.*` is Music).
+
+To add a setting: add a row to `kSettings` (NVS key, title, detail), a field to
+`Settings`, and a case in `setting_value()`. Settings are on/off for now.
 
 Read `docs/hardware.md` before touching display or serial settings.
 
