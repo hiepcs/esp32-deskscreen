@@ -687,6 +687,18 @@ void handle_line(std::string& line) {
     backlight.set_display_asleep(doc["asleep"] | false);
   } else if (strcmp(type, "debug.snap") == 0) {
     send_snapshot();
+  } else if (strcmp(type, "debug.i2c") == 0) {
+    // Lists every address that ACKs on the touch I²C bus (SDA 19 / SCL 45).
+    std::string found = "i2c";
+    for (uint8_t address = 0x08; address < 0x78; ++address) {
+      Wire.beginTransmission(address);
+      if (Wire.endTransmission() == 0) {
+        char hex[8];
+        snprintf(hex, sizeof(hex), " 0x%02X", address);
+        found += hex;
+      }
+    }
+    send_log(found.c_str());
   } else if (strcmp(type, "debug.tap") == 0) {
     injected_tap_point.x = doc["x"] | 0;
     injected_tap_point.y = doc["y"] | 0;
