@@ -1,6 +1,7 @@
 #include "DeskCore.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace desk {
@@ -143,6 +144,60 @@ bool Backlight::wants_off(uint32_t now_ms) const {
 void Backlight::wake(uint32_t now_ms, uint32_t ms) {
   woken_ = true;
   wake_until_ms_ = now_ms + ms;
+}
+
+bool TouchDebounce::feed(bool touched, Point& point) {
+  if (touched) {
+    if (!down_) gaps_ = 0;
+    down_ = true;
+    empty_ = 0;
+    last_ = point;
+    return true;
+  }
+  if (down_ && ++empty_ < kReleaseReads) {
+    ++gaps_;
+    point = last_;
+    return true;
+  }
+  down_ = false;
+  empty_ = 0;
+  return false;
+}
+
+Gesture::Events Gesture::update(bool pressed, Point point, uint32_t now_ms,
+                                bool hold_enabled) {
+  Events events;
+  if (!pressed) {
+    if (down_) {
+      down_ = false;
+      events.released = true;
+      const int dx = last_.x - start_.x;
+      const int dy = last_.y - start_.y;
+      if (!held_ && abs(dx) >= kFlickMinPx && abs(dx) > 2 * abs(dy) &&
+          last_ms_ - start_ms_ <= kFlickMaxMs) {
+        // Finger moving left = content moves left = next page.
+        events.page_step = dx < 0 ? 1 : -1;
+      }
+    }
+    return events;
+  }
+  if (!down_) {
+    down_ = true;
+    held_ = false;
+    start_ = point;
+    start_ms_ = now_ms;
+    max_move_ = 0;
+  }
+  last_ = point;
+  last_ms_ = now_ms;
+  const int move = abs(point.x - start_.x) + abs(point.y - start_.y);
+  if (move > max_move_) max_move_ = move;
+  if (hold_enabled && !held_ && max_move_ <= kHoldSlopPx &&
+      now_ms - start_ms_ >= kHoldMs) {
+    held_ = true;
+    events.hold = true;
+  }
+  return events;
 }
 
 const char* focus_event_name(FocusEvent event) {

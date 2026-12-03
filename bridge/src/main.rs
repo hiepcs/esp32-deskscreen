@@ -37,6 +37,7 @@ USAGE:
   deskscreen-bridge snapshot OUT.png   save what the panel shows (needs a running bridge)
   deskscreen-bridge tap X Y            simulate a touch (needs a running bridge)
   deskscreen-bridge hold X Y           simulate a 1 s press (needs a running bridge)
+  deskscreen-bridge touchlog on|off    log every real touch to the bridge log
   deskscreen-bridge swipe X1 Y1 X2 Y2  simulate a drag (needs a running bridge)
 ";
 
@@ -90,7 +91,7 @@ fn main() -> ExitCode {
             Some(out) => snapshot(PathBuf::from(out)),
             None => return usage(),
         },
-        Some("tap" | "hold" | "swipe") => match control::parse(&args.join(" ")) {
+        Some("tap" | "hold" | "swipe" | "touchlog") => match control::parse(&args.join(" ")) {
             Some(request) => install::Paths::current()
                 .and_then(|paths| control::submit(&paths.support_dir, &request)),
             None => return usage(),
@@ -530,6 +531,15 @@ fn event_loop(
 
         if last_tick.elapsed() >= TICK {
             last_tick = Instant::now();
+            if let Some(active) = &snapshot
+                && active.started.elapsed() >= Duration::from_secs(15)
+            {
+                log!(
+                    "snapshot incomplete: {}/480 rows arrived",
+                    active.rows_received()
+                );
+                snapshot = None;
+            }
             match control::take(&paths.support_dir) {
                 Some(Request::Snapshot(out)) => {
                     snapshot = Some(control::Snapshot::new(out));
@@ -537,6 +547,9 @@ fn event_loop(
                 }
                 Some(Request::Tap { x, y }) => {
                     send(&mut link, &[HostMessage::DebugTap { x, y, ms: None }]);
+                }
+                Some(Request::TouchLog(on)) => {
+                    send(&mut link, &[HostMessage::DebugTouchLog { on }])
                 }
                 Some(Request::Hold { x, y }) => {
                     send(

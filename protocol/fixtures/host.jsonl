@@ -15,3 +15,4 @@
 {"t":"focus.stats","v":1,"today":3}
 {"t":"focus.cmd","v":1,"action":"toggle"}
 {"t":"settings.set","v":1,"flip":true}
+{"t":"debug.touchlog","v":1,"on":true}

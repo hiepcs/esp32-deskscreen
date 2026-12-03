@@ -338,6 +338,91 @@ void test_wake_overrides_rules_for_a_while() {
   TEST_ASSERT_FALSE(light.on(7000));
 }
 
+void test_debounce_bridges_short_gaps() {
+  TouchDebounce debounce;
+  Point p{100, 200};
+  TEST_ASSERT_TRUE(debounce.feed(true, p));
+  Point empty{0, 0};
+  TEST_ASSERT_TRUE(debounce.feed(false, empty));  // gap 1: still down
+  TEST_ASSERT_EQUAL_INT(100, empty.x);              // keeps the last point
+  Point empty2{0, 0};
+  TEST_ASSERT_TRUE(debounce.feed(false, empty2));  // gap 2
+  Point q{102, 201};
+  TEST_ASSERT_TRUE(debounce.feed(true, q));
+  TEST_ASSERT_EQUAL_UINT16(2, debounce.gaps());
+}
+
+void test_debounce_releases_after_three_empty_reads() {
+  TouchDebounce debounce;
+  Point p{1, 1};
+  debounce.feed(true, p);
+  Point e{};
+  TEST_ASSERT_TRUE(debounce.feed(false, e));
+  TEST_ASSERT_TRUE(debounce.feed(false, e));
+  TEST_ASSERT_FALSE(debounce.feed(false, e));
+  TEST_ASSERT_FALSE(debounce.feed(false, e));  // stays released
+  TEST_ASSERT_TRUE(debounce.feed(true, p));    // a new press resets gaps
+  TEST_ASSERT_EQUAL_UINT16(0, debounce.gaps());
+}
+
+void test_hold_fires_once_despite_finger_roll() {
+  Gesture g;
+  TEST_ASSERT_FALSE(g.update(true, {200, 200}, 0, true).hold);
+  TEST_ASSERT_FALSE(g.update(true, {215, 212}, 300, true).hold);  // 27 px roll
+  TEST_ASSERT_TRUE(g.update(true, {220, 215}, 700, true).hold);   // 35 px
+  TEST_ASSERT_FALSE(g.update(true, {220, 215}, 900, true).hold);  // only once
+  const Gesture::Events up = g.update(false, {}, 950, true);
+  TEST_ASSERT_TRUE(up.released);
+  TEST_ASSERT_EQUAL_INT(0, up.page_step);
+  TEST_ASSERT_FALSE(g.is_tap());  // the release must not click
+}
+
+void test_hold_cancelled_by_real_movement_or_setting() {
+  Gesture g;
+  g.update(true, {200, 200}, 0, true);
+  g.update(true, {240, 210}, 300, true);  // 50 px: dragging, not holding
+  TEST_ASSERT_FALSE(g.update(true, {240, 210}, 800, true).hold);
+  g.update(false, {}, 850, true);
+  Gesture off;
+  off.update(true, {200, 200}, 0, false);
+  TEST_ASSERT_FALSE(off.update(true, {200, 200}, 900, false).hold);
+}
+
+void test_flicks_change_page_by_direction() {
+  Gesture g;
+  g.update(true, {300, 200}, 0, true);
+  g.update(true, {240, 205}, 120, true);
+  TEST_ASSERT_EQUAL_INT(1, g.update(false, {}, 150, true).page_step);
+  g.update(true, {100, 200}, 1000, true);
+  g.update(true, {170, 190}, 1150, true);
+  TEST_ASSERT_EQUAL_INT(-1, g.update(false, {}, 1160, true).page_step);
+}
+
+void test_short_slow_or_vertical_moves_are_not_flicks() {
+  Gesture g;
+  g.update(true, {300, 200}, 0, true);
+  g.update(true, {260, 200}, 100, true);  // 40 px: too short
+  TEST_ASSERT_EQUAL_INT(0, g.update(false, {}, 110, true).page_step);
+  g.update(true, {300, 200}, 1000, true);
+  g.update(true, {200, 200}, 1900, true);  // 900 ms: too slow
+  TEST_ASSERT_EQUAL_INT(0, g.update(false, {}, 1910, true).page_step);
+  g.update(true, {300, 100}, 3000, true);
+  g.update(true, {240, 300}, 3100, true);  // mostly vertical
+  TEST_ASSERT_EQUAL_INT(0, g.update(false, {}, 3110, true).page_step);
+}
+
+void test_tap_tolerates_small_jitter_only() {
+  Gesture g;
+  g.update(true, {100, 100}, 0, true);
+  g.update(true, {108, 106}, 60, true);
+  g.update(false, {}, 90, true);
+  TEST_ASSERT_TRUE(g.is_tap());
+  g.update(true, {100, 100}, 200, true);
+  g.update(true, {125, 100}, 260, true);
+  g.update(false, {}, 290, true);
+  TEST_ASSERT_FALSE(g.is_tap());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_format_time);
@@ -368,5 +453,12 @@ int main(int, char**) {
   RUN_TEST(test_focus_survives_millis_wrap);
   RUN_TEST(test_running_focus_keeps_screen_on_except_display_sleep);
   RUN_TEST(test_wake_overrides_rules_for_a_while);
+  RUN_TEST(test_debounce_bridges_short_gaps);
+  RUN_TEST(test_debounce_releases_after_three_empty_reads);
+  RUN_TEST(test_hold_fires_once_despite_finger_roll);
+  RUN_TEST(test_hold_cancelled_by_real_movement_or_setting);
+  RUN_TEST(test_flicks_change_page_by_direction);
+  RUN_TEST(test_short_slow_or_vertical_moves_are_not_flicks);
+  RUN_TEST(test_tap_tolerates_small_jitter_only);
   return UNITY_END();
 }

@@ -27,6 +27,7 @@ pub enum Request {
         x2: u16,
         y2: u16,
     },
+    TouchLog(bool),
 }
 
 pub fn encode(request: &Request) -> String {
@@ -34,6 +35,7 @@ pub fn encode(request: &Request) -> String {
         Request::Snapshot(path) => format!("snap {}", path.display()),
         Request::Tap { x, y } => format!("tap {x} {y}"),
         Request::Hold { x, y } => format!("hold {x} {y}"),
+        Request::TouchLog(on) => format!("touchlog {}", if *on { "on" } else { "off" }),
         Request::Swipe { x1, y1, x2, y2 } => format!("swipe {x1} {y1} {x2} {y2}"),
     }
 }
@@ -42,6 +44,11 @@ pub fn parse(text: &str) -> Option<Request> {
     let text = text.trim();
     if let Some(path) = text.strip_prefix("snap ") {
         return Some(Request::Snapshot(PathBuf::from(path)));
+    }
+    match text {
+        "touchlog on" => return Some(Request::TouchLog(true)),
+        "touchlog off" => return Some(Request::TouchLog(false)),
+        _ => {}
     }
     let (kind, rest) = text.split_once(' ')?;
     let numbers: Vec<u16> = rest
@@ -76,6 +83,7 @@ pub fn take(support_dir: &Path) -> Option<Request> {
 /// Collects `debug.row`s into an image.
 pub struct Snapshot {
     pub out: PathBuf,
+    pub started: std::time::Instant,
     rows: Vec<Option<Vec<u8>>>,
 }
 
@@ -83,8 +91,13 @@ impl Snapshot {
     pub fn new(out: PathBuf) -> Self {
         Self {
             out,
+            started: std::time::Instant::now(),
             rows: vec![None; SCREEN as usize],
         }
+    }
+
+    pub fn rows_received(&self) -> usize {
+        self.rows.iter().filter(|row| row.is_some()).count()
     }
 
     /// Returns true once every row has arrived.
@@ -132,6 +145,8 @@ mod tests {
             Request::Snapshot("/tmp/a b.png".into()),
             Request::Tap { x: 240, y: 394 },
             Request::Hold { x: 240, y: 240 },
+            Request::TouchLog(true),
+            Request::TouchLog(false),
             Request::Swipe {
                 x1: 400,
                 y1: 240,

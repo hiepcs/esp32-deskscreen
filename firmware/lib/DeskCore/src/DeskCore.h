@@ -72,6 +72,63 @@ struct Flip {
 // Reverses a w×h pixel block in place = the same block rotated 180°.
 void rotate_block_180(uint16_t* pixels, size_t count);
 
+// ---- Touch ---------------------------------------------------------------------
+struct Point {
+  int x = 0;
+  int y = 0;
+  Point() = default;
+  Point(int x_, int y_) : x(x_), y(y_) {}
+};
+
+// The GT911 driver reports "no touch" whenever the chip has no fresh sample
+// yet, even with a finger still down. A release only counts after this many
+// empty reads in a row; shorter gaps keep the last point.
+class TouchDebounce {
+ public:
+  static constexpr uint8_t kReleaseReads = 3;
+  // Returns whether the touch is down; updates `point` to the one to report.
+  bool feed(bool touched, Point& point);
+  uint16_t gaps() const { return gaps_; }  // bridged empty reads this press
+
+ private:
+  bool down_ = false;
+  uint8_t empty_ = 0;
+  uint16_t gaps_ = 0;
+  Point last_;
+};
+
+// Taps, flicks and holds from a stream of (pressed, point, time) samples.
+class Gesture {
+ public:
+  static constexpr int kTapSlopPx = 20;    // more movement = not a tap
+  static constexpr int kHoldSlopPx = 40;   // fingertips roll while holding
+  static constexpr uint32_t kHoldMs = 700;
+  static constexpr int kFlickMinPx = 50;
+  static constexpr uint32_t kFlickMaxMs = 800;
+
+  struct Events {
+    bool hold = false;   // fired once, while still pressed
+    int page_step = 0;   // on release: +1 next page, -1 previous
+    bool released = false;
+  };
+
+  Events update(bool pressed, Point point, uint32_t now_ms, bool hold_enabled);
+  // Whether the click LVGL delivers for this press should act.
+  bool is_tap() const { return max_move_ <= kTapSlopPx && !held_; }
+  uint32_t duration_ms() const { return last_ms_ - start_ms_; }
+  int max_move() const { return max_move_; }
+  bool held() const { return held_; }
+
+ private:
+  bool down_ = false;
+  bool held_ = false;
+  Point start_;
+  Point last_;
+  uint32_t start_ms_ = 0;
+  uint32_t last_ms_ = 0;
+  int max_move_ = 0;
+};
+
 // ---- Focus timer (Pomodoro) --------------------------------------------------
 enum class FocusPhase { idle, focus, short_break, long_break };
 enum class FocusEvent { focus_start, focus_end, break_start, break_end, stopped };

@@ -82,61 +82,39 @@ struct InjectedGesture {
   lv_point_t to{};
 } injected;
 
-// Movement during the current press. LVGL still "clicks" a drag that had
-// nothing to scroll (e.g. swiping past the last page), so handlers ignore
-// presses that moved more than this.
-constexpr int kTapSlopPx = 20;
-// A flick: mostly horizontal, at least this far, within this time.
-constexpr int kFlickMinPx = 50;
-constexpr uint32_t kFlickMaxMs = 800;
-constexpr uint32_t kHoldMs = 700;
-bool touch_was_pressed = false;
-bool press_moved = false;
-bool press_held = false;
-lv_point_t press_start{};
-lv_point_t press_last{};
-uint32_t press_start_ms = 0;
-// Set by track_press, handled in loop (outside the input driver).
+// Taps, flicks and holds (DeskCore). LVGL still "clicks" a drag that had
+// nothing to scroll, so click handlers check is_tap().
+desk::Gesture gesture;
+desk::TouchDebounce touch_debounce;
+// Set by the input driver, handled in loop.
 int pending_page_step = 0;
 bool pending_picker = false;
+bool touch_log = false;  // debug.touchlog: log a summary of every real press
 bool hold_to_pick_enabled();  // the nav_hold setting, defined with Settings
+void send_log(const char* message);
 
-void track_press(const lv_indev_data_t* data) {
-  const uint32_t now = millis();
-  if (data->state != LV_INDEV_STATE_PRESSED) {
-    if (touch_was_pressed && !press_held) {
-      const int dx = press_last.x - press_start.x;
-      const int dy = press_last.y - press_start.y;
-      if (abs(dx) >= kFlickMinPx && abs(dx) > 2 * abs(dy) &&
-          now - press_start_ms <= kFlickMaxMs) {
-        // Finger moving left = content moves left = next page.
-        pending_page_step = dx < 0 ? 1 : -1;
-      }
-    }
-    touch_was_pressed = false;  // keep press_moved for the CLICKED that follows
-    return;
-  }
-  if (!touch_was_pressed) {
-    press_start = data->point;
-    press_start_ms = now;
-    press_moved = false;
-    press_held = false;
-  } else if (abs(data->point.x - press_start.x) + abs(data->point.y - press_start.y) >
-             kTapSlopPx) {
-    press_moved = true;
-  }
-  press_last = data->point;
-  if (!press_moved && !press_held && hold_to_pick_enabled() &&
-      now - press_start_ms >= kHoldMs) {
-    press_held = true;
-    press_moved = true;  // the release must not also click whatever is below
+void track_press(const lv_indev_data_t* data, bool real) {
+  const bool pressed = data->state == LV_INDEV_STATE_PRESSED;
+  const desk::Gesture::Events events = gesture.update(
+      pressed, {data->point.x, data->point.y}, millis(), hold_to_pick_enabled());
+  if (events.hold) {
     pending_picker = true;
+    if (touch_log) send_log("touch hold");
   }
-  touch_was_pressed = true;
+  if (events.page_step != 0) pending_page_step = events.page_step;
+  if (events.released && touch_log) {
+    char line[112];
+    snprintf(line, sizeof(line),
+             "touch dur=%ums move=%dpx gaps=%u held=%d step=%d hold_on=%d real=%d",
+             unsigned(gesture.duration_ms()), gesture.max_move(),
+             unsigned(touch_debounce.gaps()), gesture.held() ? 1 : 0, events.page_step,
+             hold_to_pick_enabled() ? 1 : 0, real ? 1 : 0);
+    send_log(line);
+  }
 }
 
 // True if the click that just fired was a real tap.
-bool is_tap() { return !press_moved; }
+bool is_tap() { return gesture.is_tap(); }
 uint32_t last_ready_ms = 0;
 std::string serial_line;
 // UART receive errors, counted in the driver's event task, reported from loop.
@@ -320,7 +298,8 @@ void read_touch_raw(lv_indev_drv_t*, lv_indev_data_t* data) {
     return;
   }
   touch.read();
-  if (!touch.isTouched) {
+  desk::Point raw{touch.points[0].x, touch.points[0].y};
+  if (!touch_debounce.feed(touch.isTouched, raw)) {
     swallowing_touch = false;
     data->state = LV_INDEV_STATE_RELEASED;
     return;
@@ -334,15 +313,17 @@ void read_touch_raw(lv_indev_drv_t*, lv_indev_data_t* data) {
   data->state = LV_INDEV_STATE_PRESSED;
   // The GT911 is mounted rotated 180° relative to the panel, so the normal
   // orientation mirrors both axes and the flipped one uses raw coordinates.
-  const int x = touch.points[0].x;
-  const int y = touch.points[0].y;
+  const int x = raw.x;
+  const int y = raw.y;
   data->point.x = settings.flip ? x : desk::Flip::point(x, kWidth);
   data->point.y = settings.flip ? y : desk::Flip::point(y, kHeight);
 }
 
 void read_touch(lv_indev_drv_t* driver, lv_indev_data_t* data) {
+  const bool injected_now = injected.duration_ms > 0 &&
+                            millis() - injected.start_ms < injected.duration_ms;
   read_touch_raw(driver, data);
-  track_press(data);
+  track_press(data, !injected_now);
 }
 
 void update_backlight() {
@@ -1672,6 +1653,8 @@ void handle_line(std::string& line) {
     apply_settings_patch(message);
   } else if (strcmp(type, "debug.snap") == 0) {
     send_snapshot();
+  } else if (strcmp(type, "debug.touchlog") == 0) {
+    touch_log = doc["on"] | false;
   } else if (strcmp(type, "debug.i2c") == 0) {
     // Lists every address that ACKs on the touch I²C bus (SDA 19 / SCL 45).
     std::string found = "i2c";

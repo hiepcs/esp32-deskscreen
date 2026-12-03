@@ -74,6 +74,9 @@ pub enum HostMessage {
     /// Debug: a synthetic 250 ms drag from (x1, y1) to (x2, y2).
     #[serde(rename = "debug.swipe")]
     DebugSwipe { x1: u16, y1: u16, x2: u16, y2: u16 },
+    /// Debug: log a summary of every real press (`log` lines).
+    #[serde(rename = "debug.touchlog")]
+    DebugTouchLog { on: bool },
     /// The Quick actions grid, in order (at most 9).
     #[serde(rename = "qa.layout")]
     QaLayout { buttons: Vec<QaButton> },

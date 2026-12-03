@@ -44,6 +44,7 @@ pages can add messages without breaking older peers.
 | `debug.snap` | — | Debug: stream the framebuffer back as 480 `debug.row` lines (~6 s). |
 | `debug.tap` | `x`, `y`, optional `ms` | Debug: a synthetic touch at screen coordinates, 120 ms unless `ms` is given. |
 | `debug.swipe` | `x1`, `y1`, `x2`, `y2` | Debug: a synthetic 250 ms drag. |
+| `debug.touchlog` | `on` | Debug: log `touch dur=… move=… gaps=… held=… step=…` for every real press. |
 | `debug.i2c` | — | Debug: device replies with a `log` listing I²C addresses that respond. |
 
 ### `np.track`
