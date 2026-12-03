@@ -72,9 +72,72 @@ struct Flip {
 // Reverses a w×h pixel block in place = the same block rotated 180°.
 void rotate_block_180(uint16_t* pixels, size_t count);
 
+// ---- Focus timer (Pomodoro) --------------------------------------------------
+enum class FocusPhase { idle, focus, short_break, long_break };
+enum class FocusEvent { focus_start, focus_end, break_start, break_end, stopped };
+
+const char* focus_event_name(FocusEvent event);
+
+struct FocusConfig {
+  uint16_t focus_min = 25;
+  uint16_t short_min = 5;
+  uint16_t long_min = 15;
+  uint8_t rounds = 4;  // focus sessions before a long break
+};
+
+struct FocusEventRecord {
+  FocusEvent event;
+  uint8_t round;      // completed focus sessions in the current cycle
+  uint16_t next_min;  // length of the phase that follows, 0 if none
+};
+
+using FocusEvents = std::vector<FocusEventRecord>;
+
+class FocusTimer {
+ public:
+  // Lengths apply from the next phase that starts.
+  void configure(const FocusConfig& config) { config_ = config; }
+  void set_focus_minutes(uint16_t minutes) { config_.focus_min = minutes; }
+  const FocusConfig& config() const { return config_; }
+
+  // Idle → start focus; running → pause; paused → resume.
+  FocusEvents toggle(uint32_t now_ms);
+  FocusEvents stop(uint32_t now_ms);
+  // End the current phase early. A skipped focus doesn't count as done.
+  FocusEvents skip(uint32_t now_ms);
+  // Advances to the next phase when the current one runs out.
+  FocusEvents tick(uint32_t now_ms);
+
+  FocusPhase phase() const { return phase_; }
+  bool paused() const { return paused_; }
+  bool active() const { return phase_ != FocusPhase::idle; }
+  uint32_t remaining_ms(uint32_t now_ms) const;
+  uint32_t total_ms() const { return total_ms_; }
+  uint8_t completed_in_cycle() const { return completed_; }
+
+ private:
+  void begin(FocusPhase phase, uint32_t now_ms);
+  uint16_t minutes_for(FocusPhase phase) const;
+  FocusPhase break_after_focus() const;
+  void finish_phase(bool completed, uint32_t now_ms, FocusEvents& events);
+
+  FocusConfig config_;
+  FocusPhase phase_ = FocusPhase::idle;
+  bool paused_ = false;
+  uint32_t end_ms_ = 0;
+  uint32_t paused_remaining_ms_ = 0;
+  uint32_t total_ms_ = 0;
+  uint8_t completed_ = 0;
+};
+
 class Backlight {
  public:
   void set_rules(const BacklightRules& rules) { rules_ = rules; }
+  // A running focus timer keeps the screen on (except when the Mac's display
+  // sleeps and that rule is on).
+  void set_focus_active(bool active) { focus_active_ = active; }
+  // Turn on for `ms` regardless of the rules (e.g. a timer alert).
+  void wake(uint32_t now_ms, uint32_t ms);
   void host_line(uint32_t now_ms);
   void set_display_asleep(bool asleep) { display_asleep_ = asleep; }
   void set_playback(Playback playback) { playback_ = playback; }
@@ -85,6 +148,7 @@ class Backlight {
 
  private:
   BacklightRules rules_;
+  bool focus_active_ = false;
   bool has_host_ = false;
   uint32_t last_host_ms_ = 0;
   bool display_asleep_ = false;

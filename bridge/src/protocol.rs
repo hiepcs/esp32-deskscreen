@@ -69,6 +69,91 @@ pub enum HostMessage {
     /// Debug: a synthetic 250 ms drag from (x1, y1) to (x2, y2).
     #[serde(rename = "debug.swipe")]
     DebugSwipe { x1: u16, y1: u16, x2: u16, y2: u16 },
+    /// The Quick actions grid, in order (at most 9).
+    #[serde(rename = "qa.layout")]
+    QaLayout { buttons: Vec<QaButton> },
+    /// Live state of a toggle button (e.g. mic muted).
+    #[serde(rename = "qa.state")]
+    QaState { index: u8, active: bool },
+    /// Outcome of a non-toggle button press, flashed as ✓ / ✗.
+    #[serde(rename = "qa.result")]
+    QaResult { index: u8, ok: bool },
+    #[serde(rename = "focus.config")]
+    FocusConfig(FocusSettings),
+    /// Completed focus sessions today (Mac local date).
+    #[serde(rename = "focus.stats")]
+    FocusStats { today: u32 },
+    #[serde(rename = "focus.cmd")]
+    FocusCommand { action: FocusAction },
+    /// Change some device settings; the device answers with `settings`.
+    #[serde(rename = "settings.set")]
+    SettingsSet(SettingsPatch),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QaButton {
+    /// One Material Symbols glyph (UTF-8), from `assets/icons/icons.tsv`.
+    pub icon: String,
+    pub label: String,
+    /// 0xRRGGBB background.
+    pub color: u32,
+    /// Shows `qa.state` instead of flashing a result.
+    pub toggle: bool,
+    /// Glyph shown while a toggle is active; empty = keep `icon`.
+    #[serde(default)]
+    pub icon_active: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FocusSettings {
+    pub focus_min: u16,
+    /// Focus lengths offered as chips on the Focus page.
+    pub choices: Vec<u16>,
+    pub short_min: u16,
+    pub long_min: u16,
+    /// Focus sessions before a long break.
+    pub rounds: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FocusAction {
+    /// Start if idle, otherwise pause / resume.
+    Toggle,
+    Stop,
+}
+
+/// Settings stored on the device (its Settings page).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceSettings {
+    pub flip: bool,
+    pub off_idle: bool,
+    pub off_sleep: bool,
+    pub off_offline: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flip: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_idle: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_sleep: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_offline: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FocusEventKind {
+    FocusStart,
+    /// A focus session ran to the end (not skipped or stopped).
+    FocusEnd,
+    BreakStart,
+    BreakEnd,
+    /// Stopped by the user, or a focus session was skipped.
+    Stopped,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +181,21 @@ pub enum DeviceMessage {
     /// Debug: one framebuffer row, base64 of 480 little-endian RGB565 pixels.
     #[serde(rename = "debug.row")]
     DebugRow { y: u16, d: String },
+    #[serde(rename = "qa.press")]
+    QaPress { index: u8 },
+    /// `next_min`: length of the phase that follows (0 when none).
+    #[serde(rename = "focus.event")]
+    FocusEvent {
+        event: FocusEventKind,
+        round: u8,
+        next_min: u16,
+    },
+    /// Current device settings; sent after `ready` and on every change.
+    #[serde(rename = "settings")]
+    Settings(DeviceSettings),
+    /// The Settings page's "Open config on Mac" row.
+    #[serde(rename = "app.open")]
+    AppOpen,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,7 +237,17 @@ pub fn decode_device(line: &[u8]) -> DeviceEvent {
     }
     let known = matches!(
         value.get("t").and_then(Value::as_str),
-        Some("ready" | "cmd" | "log" | "np.art_ack" | "debug.row")
+        Some(
+            "ready"
+                | "cmd"
+                | "log"
+                | "np.art_ack"
+                | "debug.row"
+                | "qa.press"
+                | "focus.event"
+                | "settings"
+                | "app.open"
+        )
     );
     match serde_json::from_value::<DeviceMessage>(value) {
         Ok(message) => DeviceEvent::Message(message),

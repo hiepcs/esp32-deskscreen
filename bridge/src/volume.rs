@@ -43,15 +43,41 @@ pub fn stepped(level: u8, up: bool) -> u8 {
     (next.clamp(0.0, 16.0) * STEP).round() as u8
 }
 
-pub fn read() -> Option<VolumeReading> {
+/// The `input volume:N` part of `get volume settings`.
+pub fn parse_input_level(text: &str) -> Option<u8> {
+    text.trim()
+        .split(", ")
+        .find_map(|part| part.strip_prefix("input volume:"))
+        .and_then(|value| value.parse::<u8>().ok())
+        .map(|v| v.min(100))
+}
+
+fn settings_text() -> Option<String> {
     let output = Command::new("/usr/bin/osascript")
         .args(["-e", "get volume settings"])
         .output()
         .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_settings(&String::from_utf8_lossy(&output.stdout))
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+pub fn read() -> Option<VolumeReading> {
+    parse_settings(&settings_text()?)
+}
+
+/// Output volume plus the input (microphone) level.
+pub fn read_with_input() -> Option<(VolumeReading, Option<u8>)> {
+    let text = settings_text()?;
+    Some((parse_settings(&text)?, parse_input_level(&text)))
+}
+
+pub fn set_input_level(level: u8) -> bool {
+    Command::new("/usr/bin/osascript")
+        .args(["-e", &format!("set volume input volume {}", level.min(100))])
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 pub fn step(up: bool) -> Option<VolumeReading> {
@@ -111,6 +137,20 @@ mod tests {
                 level: Some(20),
                 muted: true
             })
+        );
+    }
+
+    #[test]
+    fn parses_input_level() {
+        let text = "output volume:44, input volume:50, alert volume:100, output muted:false";
+        assert_eq!(parse_input_level(text), Some(50));
+        assert_eq!(
+            parse_input_level("output volume:44, input volume:0, alert volume:100"),
+            Some(0)
+        );
+        assert_eq!(
+            parse_input_level("output volume:44, input volume:missing value"),
+            None
         );
     }
 

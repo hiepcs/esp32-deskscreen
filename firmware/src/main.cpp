@@ -19,10 +19,12 @@
 LV_FONT_DECLARE(font_title_28);
 LV_FONT_DECLARE(font_body_18);
 LV_FONT_DECLARE(font_small_14);
+LV_FONT_DECLARE(font_icons_44);
+LV_FONT_DECLARE(font_digits_72);
 
 namespace {
 
-constexpr const char* kFirmwareVersion = "0.1.0";
+constexpr const char* kFirmwareVersion = "0.2.0";
 constexpr uint32_t kBaud = 1000000;
 constexpr size_t kMaxLineBytes = 6144;
 constexpr size_t kSerialRxBuffer = 32768;
@@ -44,6 +46,9 @@ constexpr uint32_t kInk = 0xF2F3F5;
 constexpr uint32_t kMuted = 0x9BA1A8;
 constexpr uint32_t kFaint = 0x3A3F45;
 constexpr uint32_t kNeg = 0xE5484D;
+constexpr uint32_t kFocusTone = 0xE5674D;
+constexpr uint32_t kBreakTone = 0x3BB38A;
+constexpr uint32_t kPos = 0x3BB38A;
 
 // ---- Hardware (settings from docs/hardware.md — do not change casually) ----
 Arduino_ESP32RGBPanel* panel_bus = new Arduino_ESP32RGBPanel(
@@ -161,6 +166,8 @@ struct MusicPage {
 
 // ---- Pages -----------------------------------------------------------------
 void build_music_page(lv_obj_t* tile);
+void build_actions_page(lv_obj_t* tile);
+void build_focus_page(lv_obj_t* tile);
 void build_settings_page(lv_obj_t* tile);
 
 struct Page {
@@ -168,7 +175,9 @@ struct Page {
   void (*build)(lv_obj_t* tile);
 };
 // Add pages here; each becomes one horizontal tile, in this order.
-constexpr std::array<Page, 2> kPages{{{"music", build_music_page},
+constexpr std::array<Page, 4> kPages{{{"music", build_music_page},
+                                      {"actions", build_actions_page},
+                                      {"focus", build_focus_page},
                                       {"settings", build_settings_page}}};
 std::array<lv_obj_t*, kPages.size()> tiles{};
 
@@ -632,6 +641,445 @@ void apply_art_chunk(JsonObjectConst chunk) {
   send_art_ack(id, offset, true);
 }
 
+// ---- Quick actions page ----------------------------------------------------
+// Glyphs for the result flash, from the Material Symbols subset.
+constexpr const char* kIconCheck = "\xEE\x99\xA8";  // U+E668 check
+constexpr const char* kIconClose = "\xEE\x97\x8D";  // U+E5CD close
+constexpr size_t kMaxActions = 9;
+constexpr uint32_t kResultFlashMs = 900;
+
+struct ActionSlot {
+  lv_obj_t* button = nullptr;
+  lv_obj_t* icon = nullptr;
+  lv_obj_t* label = nullptr;
+  lv_obj_t* flash = nullptr;
+  uint32_t color = 0;
+  std::string glyph;
+  std::string glyph_active;
+  bool toggle = false;
+  bool active = false;
+  uint32_t flash_until_ms = 0;
+};
+std::array<ActionSlot, kMaxActions> action_slots{};
+lv_obj_t* actions_empty = nullptr;
+bool actions_enabled = false;
+
+void style_action_slot(ActionSlot& slot) {
+  const bool on = slot.toggle && slot.active;
+  lv_obj_set_style_bg_color(slot.button, lv_color_hex(on ? kNeg : slot.color), 0);
+  const std::string& glyph =
+      on && !slot.glyph_active.empty() ? slot.glyph_active : slot.glyph;
+  set_text_if_changed(slot.icon, glyph.c_str());
+}
+
+void on_action(lv_event_t* event) {
+  const auto index =
+      static_cast<unsigned>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(event)));
+  StaticJsonDocument<64> out;
+  out["t"] = "qa.press";
+  out["v"] = 1;
+  out["index"] = index;
+  serializeJson(out, Serial);
+  Serial.write('\n');
+}
+
+void build_actions_page(lv_obj_t* tile) {
+  // 3×3 grid: 12 px margins and gaps, leaving room for the page dots.
+  constexpr int kGap = 12;
+  constexpr int kCellW = (kWidth - 4 * kGap) / 3;           // 144
+  constexpr int kCellH = (kHeight - 24 - 4 * kGap) / 3;     // 136
+  for (size_t i = 0; i < kMaxActions; ++i) {
+    ActionSlot& slot = action_slots[i];
+    slot.button = lv_btn_create(tile);
+    lv_obj_remove_style_all(slot.button);
+    lv_obj_set_size(slot.button, kCellW, kCellH);
+    lv_obj_set_pos(slot.button, kGap + (i % 3) * (kCellW + kGap),
+                   kGap + (i / 3) * (kCellH + kGap));
+    lv_obj_set_style_radius(slot.button, 18, 0);
+    lv_obj_set_style_bg_opa(slot.button, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(slot.button, lv_color_hex(kSurface), 0);
+    lv_obj_set_style_outline_width(slot.button, 3, LV_STATE_PRESSED);
+    lv_obj_set_style_outline_color(slot.button, lv_color_hex(kInk), LV_STATE_PRESSED);
+    lv_obj_set_style_opa(slot.button, LV_OPA_40, LV_STATE_DISABLED);
+    lv_obj_add_flag(slot.button, LV_OBJ_FLAG_SCROLL_CHAIN);
+    lv_obj_add_event_cb(slot.button, on_action, LV_EVENT_CLICKED,
+                        reinterpret_cast<void*>(static_cast<uintptr_t>(i)));
+    slot.icon = make_label(slot.button, &font_icons_44, kInk);
+    lv_obj_align(slot.icon, LV_ALIGN_CENTER, 0, -14);
+    slot.label = make_label(slot.button, &font_small_14, kInk);
+    lv_obj_set_width(slot.label, kCellW - 16);
+    lv_obj_set_style_text_align(slot.label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(slot.label, LV_LABEL_LONG_DOT);
+    lv_obj_align(slot.label, LV_ALIGN_BOTTOM_MID, 0, -14);
+    slot.flash = make_plain(slot.button);
+    lv_obj_set_size(slot.flash, lv_pct(100), lv_pct(100));
+    lv_obj_set_style_radius(slot.flash, 18, 0);
+    lv_obj_set_style_bg_opa(slot.flash, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(slot.flash, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_center(make_label(slot.flash, &font_icons_44, kInk));
+    lv_obj_add_flag(slot.flash, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(slot.button, LV_OBJ_FLAG_HIDDEN);
+  }
+  actions_empty = make_label(tile, &font_body_18, kMuted,
+                             "No quick actions yet.\nSet them up in Deskscreen on your Mac.");
+  lv_obj_set_style_text_align(actions_empty, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_center(actions_empty);
+}
+
+void set_actions_enabled(bool enabled) {
+  actions_enabled = enabled;
+  for (ActionSlot& slot : action_slots) {
+    if (enabled) {
+      lv_obj_clear_state(slot.button, LV_STATE_DISABLED);
+    } else {
+      lv_obj_add_state(slot.button, LV_STATE_DISABLED);
+    }
+  }
+}
+
+void apply_actions_layout(JsonArrayConst buttons) {
+  size_t count = 0;
+  for (JsonObjectConst button : buttons) {
+    if (count >= kMaxActions) break;
+    ActionSlot& slot = action_slots[count];
+    slot.glyph = button["icon"] | "";
+    slot.glyph_active = button["icon_active"] | "";
+    lv_label_set_text(slot.label, button["label"] | "");
+    slot.color = button["color"] | kSurface;
+    slot.toggle = button["toggle"] | false;
+    slot.active = false;
+    style_action_slot(slot);
+    lv_obj_clear_flag(slot.button, LV_OBJ_FLAG_HIDDEN);
+    ++count;
+  }
+  for (size_t i = count; i < kMaxActions; ++i) {
+    lv_obj_add_flag(action_slots[i].button, LV_OBJ_FLAG_HIDDEN);
+  }
+  if (count == 0) {
+    lv_obj_clear_flag(actions_empty, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    lv_obj_add_flag(actions_empty, LV_OBJ_FLAG_HIDDEN);
+  }
+  set_actions_enabled(actions_enabled);
+}
+
+void apply_action_state(JsonObjectConst message) {
+  const unsigned index = message["index"] | 255u;
+  if (index >= kMaxActions) return;
+  action_slots[index].active = message["active"] | false;
+  style_action_slot(action_slots[index]);
+}
+
+void apply_action_result(JsonObjectConst message) {
+  const unsigned index = message["index"] | 255u;
+  if (index >= kMaxActions) return;
+  ActionSlot& slot = action_slots[index];
+  const bool ok = message["ok"] | false;
+  lv_obj_set_style_bg_color(slot.flash, lv_color_hex(ok ? kPos : kNeg), 0);
+  lv_label_set_text(lv_obj_get_child(slot.flash, 0), ok ? kIconCheck : kIconClose);
+  lv_obj_clear_flag(slot.flash, LV_OBJ_FLAG_HIDDEN);
+  slot.flash_until_ms = millis() + kResultFlashMs;
+}
+
+void tick_action_flashes(uint32_t now) {
+  for (ActionSlot& slot : action_slots) {
+    if (slot.flash_until_ms != 0 &&
+        static_cast<int32_t>(slot.flash_until_ms - now) <= 0) {
+      slot.flash_until_ms = 0;
+      lv_obj_add_flag(slot.flash, LV_OBJ_FLAG_HIDDEN);
+    }
+  }
+}
+
+// ---- Focus page ------------------------------------------------------------
+constexpr size_t kMaxFocusChoices = 4;
+constexpr uint32_t kAlertWakeMs = 30000;
+constexpr uint32_t kAlertShowMs = 15000;
+
+desk::FocusTimer focus_timer;
+uint32_t focus_sessions_today = 0;
+std::array<uint16_t, kMaxFocusChoices> focus_choices{15, 25, 50, 0};
+
+struct FocusPage {
+  lv_obj_t* arc;
+  lv_obj_t* phase;
+  lv_obj_t* time;
+  lv_obj_t* round;
+  std::array<lv_obj_t*, kMaxFocusChoices> chips;
+  lv_obj_t* start;
+  lv_obj_t* start_icon;
+  lv_obj_t* stop;
+  lv_obj_t* skip;
+  lv_obj_t* sessions;
+} focus_ui{};
+
+lv_obj_t* alert = nullptr;
+lv_obj_t* alert_title = nullptr;
+lv_obj_t* alert_body = nullptr;
+uint32_t alert_until_ms = 0;
+
+void send_focus_events(const desk::FocusEvents& events);
+
+void hide_alert() {
+  alert_until_ms = 0;
+  lv_anim_del(alert, nullptr);
+  lv_obj_add_flag(alert, LV_OBJ_FLAG_HIDDEN);
+}
+
+void alert_pulse(void* obj, int32_t value) {
+  lv_obj_set_style_bg_opa(static_cast<lv_obj_t*>(obj), static_cast<lv_opa_t>(value), 0);
+}
+
+void show_alert(const char* title, const char* body, uint32_t tone) {
+  lv_label_set_text(alert_title, title);
+  lv_label_set_text(alert_body, body);
+  lv_obj_set_style_bg_color(alert, lv_color_hex(tone), 0);
+  lv_obj_clear_flag(alert, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_move_foreground(alert);
+  lv_anim_t anim;
+  lv_anim_init(&anim);
+  lv_anim_set_var(&anim, alert);
+  lv_anim_set_exec_cb(&anim, alert_pulse);
+  lv_anim_set_values(&anim, LV_OPA_COVER, LV_OPA_50);
+  lv_anim_set_time(&anim, 600);
+  lv_anim_set_playback_time(&anim, 600);
+  lv_anim_set_repeat_count(&anim, 5);
+  lv_anim_start(&anim);
+  const uint32_t now = millis();
+  alert_until_ms = now + kAlertShowMs;
+  backlight.wake(now, kAlertWakeMs);
+}
+
+void on_alert_tap(lv_event_t*) { hide_alert(); }
+
+void build_alert() {
+  alert = make_plain(lv_layer_top());
+  lv_obj_set_size(alert, kWidth, kHeight);
+  lv_obj_set_style_bg_opa(alert, LV_OPA_COVER, 0);
+  lv_obj_add_flag(alert, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(alert, on_alert_tap, LV_EVENT_CLICKED, nullptr);
+  alert_title = make_label(alert, &font_title_28, kInk);
+  lv_obj_align(alert_title, LV_ALIGN_CENTER, 0, -24);
+  alert_body = make_label(alert, &font_body_18, kInk);
+  lv_obj_align(alert_body, LV_ALIGN_CENTER, 0, 16);
+  lv_obj_t* hint = make_label(alert, &font_small_14, kInk, "Tap to dismiss");
+  lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -36);
+  lv_obj_add_flag(alert, LV_OBJ_FLAG_HIDDEN);
+}
+
+const char* focus_phase_name(desk::FocusPhase phase) {
+  switch (phase) {
+    case desk::FocusPhase::focus: return "Focus";
+    case desk::FocusPhase::short_break: return "Short break";
+    case desk::FocusPhase::long_break: return "Long break";
+    case desk::FocusPhase::idle: return "Ready";
+  }
+  return "";
+}
+
+void render_focus() {
+  const uint32_t now = millis();
+  const desk::FocusPhase phase = focus_timer.phase();
+  const bool idle = phase == desk::FocusPhase::idle;
+  const bool on_break = phase == desk::FocusPhase::short_break ||
+                        phase == desk::FocusPhase::long_break;
+  const uint32_t remaining =
+      idle ? uint32_t(focus_timer.config().focus_min) * 60000u
+           : focus_timer.remaining_ms(now);
+  // Round up so the display reaches 0:00 exactly when the phase ends.
+  const uint32_t seconds = (remaining + 999) / 1000;
+  char time_text[12];
+  snprintf(time_text, sizeof(time_text), "%u:%02u", unsigned(seconds / 60),
+           unsigned(seconds % 60));
+  set_text_if_changed(focus_ui.time, time_text);
+
+  const char* name = focus_phase_name(phase);
+  set_text_if_changed(focus_ui.phase, focus_timer.paused() ? "Paused" : name);
+  const uint32_t tone = on_break ? kBreakTone : kFocusTone;
+  lv_obj_set_style_arc_color(focus_ui.arc, lv_color_hex(tone), LV_PART_INDICATOR);
+  const uint32_t total = focus_timer.total_ms();
+  const int32_t value =
+      idle || total == 0 ? 0 : int32_t(uint64_t(total - remaining) * 1000 / total);
+  lv_arc_set_value(focus_ui.arc, value);
+
+  const unsigned rounds = focus_timer.config().rounds;
+  const unsigned round = phase == desk::FocusPhase::focus
+                             ? focus_timer.completed_in_cycle() + 1
+                             : focus_timer.completed_in_cycle();
+  char round_text[24];
+  if (idle) {
+    snprintf(round_text, sizeof(round_text), "%u rounds", rounds);
+  } else {
+    snprintf(round_text, sizeof(round_text), "Round %u of %u",
+             round == 0 ? 1u : round, rounds);
+  }
+  set_text_if_changed(focus_ui.round, round_text);
+
+  const bool running = !idle && !focus_timer.paused();
+  set_text_if_changed(focus_ui.start_icon, running ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+  lv_obj_align(focus_ui.start_icon, LV_ALIGN_CENTER, running ? 0 : 3, 0);
+  if (idle) {
+    lv_obj_add_state(focus_ui.stop, LV_STATE_DISABLED);
+    lv_obj_add_state(focus_ui.skip, LV_STATE_DISABLED);
+  } else {
+    lv_obj_clear_state(focus_ui.stop, LV_STATE_DISABLED);
+    lv_obj_clear_state(focus_ui.skip, LV_STATE_DISABLED);
+  }
+
+  for (size_t i = 0; i < kMaxFocusChoices; ++i) {
+    lv_obj_t* chip = focus_ui.chips[i];
+    if (focus_choices[i] == 0) {
+      lv_obj_add_flag(chip, LV_OBJ_FLAG_HIDDEN);
+      continue;
+    }
+    lv_obj_clear_flag(chip, LV_OBJ_FLAG_HIDDEN);
+    const bool selected = focus_choices[i] == focus_timer.config().focus_min;
+    lv_obj_set_style_bg_color(chip, lv_color_hex(selected ? kInk : kSurface), 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(chip, 0),
+                                lv_color_hex(selected ? kBg : kInk), 0);
+  }
+
+  char sessions_text[40];
+  snprintf(sessions_text, sizeof(sessions_text), "%u session%s today",
+           unsigned(focus_sessions_today), focus_sessions_today == 1 ? "" : "s");
+  set_text_if_changed(focus_ui.sessions, sessions_text);
+  backlight.set_focus_active(running);
+}
+
+void focus_alerts(const desk::FocusEvents& events) {
+  for (const desk::FocusEventRecord& record : events) {
+    char body[48];
+    if (record.event == desk::FocusEvent::focus_end) {
+      ++focus_sessions_today;  // the Mac's count follows in focus.stats
+      snprintf(body, sizeof(body), "Take a %u min break", unsigned(record.next_min));
+      show_alert("Focus done", body, kBreakTone);
+    } else if (record.event == desk::FocusEvent::break_end) {
+      snprintf(body, sizeof(body), "%u min of focus", unsigned(record.next_min));
+      show_alert("Break over", body, kFocusTone);
+    }
+  }
+}
+
+void handle_focus_events(const desk::FocusEvents& events) {
+  if (events.empty()) return;
+  send_focus_events(events);
+  focus_alerts(events);
+  render_focus();
+}
+
+void on_focus_start(lv_event_t*) { handle_focus_events(focus_timer.toggle(millis())); render_focus(); }
+void on_focus_stop(lv_event_t*) { handle_focus_events(focus_timer.stop(millis())); render_focus(); }
+void on_focus_skip(lv_event_t*) { handle_focus_events(focus_timer.skip(millis())); }
+void on_focus_chip(lv_event_t* event) {
+  const size_t index = reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
+  if (focus_choices[index] != 0) focus_timer.set_focus_minutes(focus_choices[index]);
+  render_focus();
+}
+
+void build_focus_page(lv_obj_t* tile) {
+  // Layout (y): arc 20–280, chips 296, controls 344–408, sessions 424.
+  focus_ui.arc = lv_arc_create(tile);
+  lv_obj_set_size(focus_ui.arc, 260, 260);
+  lv_obj_align(focus_ui.arc, LV_ALIGN_TOP_MID, 0, 20);
+  lv_arc_set_rotation(focus_ui.arc, 270);
+  lv_arc_set_bg_angles(focus_ui.arc, 0, 360);
+  lv_arc_set_range(focus_ui.arc, 0, 1000);
+  lv_obj_remove_style(focus_ui.arc, nullptr, LV_PART_KNOB);
+  lv_obj_clear_flag(focus_ui.arc, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_style_arc_width(focus_ui.arc, 12, LV_PART_MAIN);
+  lv_obj_set_style_arc_width(focus_ui.arc, 12, LV_PART_INDICATOR);
+  lv_obj_set_style_arc_color(focus_ui.arc, lv_color_hex(kSurface), LV_PART_MAIN);
+  lv_obj_set_style_arc_rounded(focus_ui.arc, true, LV_PART_INDICATOR);
+
+  focus_ui.phase = make_label(tile, &font_body_18, kMuted, "Ready");
+  lv_obj_align(focus_ui.phase, LV_ALIGN_TOP_MID, 0, 70);
+  focus_ui.time = make_label(tile, &font_digits_72, kInk, "25:00");
+  lv_obj_align(focus_ui.time, LV_ALIGN_TOP_MID, 0, 110);
+  focus_ui.round = make_label(tile, &font_small_14, kMuted, "");
+  lv_obj_align(focus_ui.round, LV_ALIGN_TOP_MID, 0, 212);
+
+  lv_obj_t* chips = make_plain(tile);
+  lv_obj_set_size(chips, LV_SIZE_CONTENT, 36);
+  lv_obj_set_flex_flow(chips, LV_FLEX_FLOW_ROW);
+  lv_obj_set_style_pad_column(chips, 10, 0);
+  lv_obj_align(chips, LV_ALIGN_TOP_MID, 0, 294);
+  for (size_t i = 0; i < kMaxFocusChoices; ++i) {
+    lv_obj_t* chip = lv_btn_create(chips);
+    lv_obj_remove_style_all(chip);
+    lv_obj_set_size(chip, 72, 36);
+    lv_obj_set_style_radius(chip, 18, 0);
+    lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
+    lv_obj_set_ext_click_area(chip, 6);
+    lv_obj_add_flag(chip, LV_OBJ_FLAG_SCROLL_CHAIN);
+    lv_obj_add_event_cb(chip, on_focus_chip, LV_EVENT_CLICKED,
+                        reinterpret_cast<void*>(static_cast<uintptr_t>(i)));
+    lv_obj_t* text = make_label(chip, &font_body_18, kInk);
+    lv_label_set_text_fmt(text, "%u", unsigned(focus_choices[i]));
+    lv_obj_center(text);
+    focus_ui.chips[i] = chip;
+  }
+
+  focus_ui.stop = make_icon_button(tile, 56, 56, LV_SYMBOL_STOP,
+                                   &lv_font_montserrat_20, kSurface, kInk,
+                                   LV_OPA_COVER, on_focus_stop);
+  lv_obj_align(focus_ui.stop, LV_ALIGN_TOP_MID, -104, 348);
+  focus_ui.start = make_icon_button(tile, 64, 64, LV_SYMBOL_PLAY,
+                                    &lv_font_montserrat_28, kInk, kBg,
+                                    LV_OPA_COVER, on_focus_start, &focus_ui.start_icon);
+  lv_obj_set_style_bg_color(focus_ui.start, lv_color_hex(kMuted), LV_STATE_PRESSED);
+  lv_obj_align(focus_ui.start, LV_ALIGN_TOP_MID, 0, 344);
+  focus_ui.skip = make_icon_button(tile, 56, 56, LV_SYMBOL_NEXT,
+                                   &lv_font_montserrat_20, kSurface, kInk,
+                                   LV_OPA_COVER, on_focus_skip);
+  lv_obj_align(focus_ui.skip, LV_ALIGN_TOP_MID, 104, 348);
+
+  focus_ui.sessions = make_label(tile, &font_small_14, kMuted, "");
+  lv_obj_align(focus_ui.sessions, LV_ALIGN_TOP_MID, 0, 424);
+  render_focus();
+}
+
+void send_focus_events(const desk::FocusEvents& events) {
+  for (const desk::FocusEventRecord& record : events) {
+    StaticJsonDocument<160> out;
+    out["t"] = "focus.event";
+    out["v"] = 1;
+    out["event"] = desk::focus_event_name(record.event);
+    out["round"] = record.round;
+    out["next_min"] = record.next_min;
+    serializeJson(out, Serial);
+    Serial.write('\n');
+  }
+}
+
+void apply_focus_config(JsonObjectConst message) {
+  desk::FocusConfig config;
+  config.focus_min = message["focus_min"] | config.focus_min;
+  config.short_min = message["short_min"] | config.short_min;
+  config.long_min = message["long_min"] | config.long_min;
+  config.rounds = message["rounds"] | config.rounds;
+  focus_timer.configure(config);
+  focus_choices.fill(0);
+  size_t i = 0;
+  for (JsonVariantConst choice : message["choices"].as<JsonArrayConst>()) {
+    if (i >= kMaxFocusChoices) break;
+    focus_choices[i] = choice.as<uint16_t>();
+    lv_label_set_text_fmt(lv_obj_get_child(focus_ui.chips[i], 0), "%u",
+                          unsigned(focus_choices[i]));
+    ++i;
+  }
+  render_focus();
+}
+
+void apply_focus_command(JsonObjectConst message) {
+  const char* action = message["action"] | "";
+  if (strcmp(action, "toggle") == 0) {
+    handle_focus_events(focus_timer.toggle(millis()));
+  } else if (strcmp(action, "stop") == 0) {
+    handle_focus_events(focus_timer.stop(millis()));
+  }
+  render_focus();
+}
+
 // ---- Settings page ---------------------------------------------------------
 struct SettingRow {
   lv_obj_t* toggle = nullptr;
@@ -658,19 +1106,49 @@ void apply_settings() {
   }
 }
 
-void on_setting_row(lv_event_t* event) {
-  const size_t index = reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
-  const SettingDef& def = kSettings[index];
-  bool& value = setting_value(def.id);
-  value = !value;
+// Tells the Mac (and Deskscreen.app) the current settings.
+void send_settings() {
+  StaticJsonDocument<192> out;
+  out["t"] = "settings";
+  out["v"] = 1;
+  for (const SettingDef& def : kSettings) out[def.key] = setting_value(def.id);
+  serializeJson(out, Serial);
+  Serial.write('\n');
+}
+
+void set_setting(const SettingDef& def, bool value) {
+  bool& current = setting_value(def.id);
+  if (current == value) return;
+  current = value;
   prefs.putBool(def.key, value);
-  apply_settings();
   if (def.id == SettingId::flip) {
     // Every pixel moves, so redraw everything.
     lv_obj_invalidate(lv_scr_act());
     lv_obj_invalidate(lv_layer_top());
   }
 }
+
+void on_setting_row(lv_event_t* event) {
+  const size_t index = reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
+  const SettingDef& def = kSettings[index];
+  set_setting(def, !setting_value(def.id));
+  apply_settings();
+  send_settings();
+}
+
+// settings.set from the Mac: only the keys present change.
+void apply_settings_patch(JsonObjectConst patch) {
+  for (const SettingDef& def : kSettings) {
+    JsonVariantConst value = patch[def.key];
+    if (value.is<bool>()) set_setting(def, value.as<bool>());
+  }
+  apply_settings();
+  send_settings();
+}
+
+lv_obj_t* open_config_row = nullptr;
+
+void on_open_config(lv_event_t*) { send_line("app.open"); }
 
 void build_settings_page(lv_obj_t* tile) {
   lv_obj_t* heading = make_label(tile, &font_title_28, kInk, "Settings");
@@ -719,6 +1197,23 @@ void build_settings_page(lv_obj_t* tile) {
     lv_obj_set_style_anim_time(toggle, 0, 0);
     setting_rows[i].toggle = toggle;
   }
+
+  open_config_row = make_plain(list);
+  lv_obj_set_size(open_config_row, lv_pct(100), 60);
+  lv_obj_set_style_bg_color(open_config_row, lv_color_hex(kSurface), 0);
+  lv_obj_set_style_bg_opa(open_config_row, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(open_config_row, lv_color_hex(kFaint), LV_STATE_PRESSED);
+  lv_obj_set_style_opa(open_config_row, LV_OPA_40, LV_STATE_DISABLED);
+  lv_obj_set_style_radius(open_config_row, 12, 0);
+  lv_obj_add_flag(open_config_row, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_flag(open_config_row, LV_OBJ_FLAG_SCROLL_CHAIN);
+  lv_obj_add_event_cb(open_config_row, on_open_config, LV_EVENT_CLICKED, nullptr);
+  lv_obj_t* open_title =
+      make_label(open_config_row, &font_body_18, kInk, "Open config on Mac");
+  lv_obj_align(open_title, LV_ALIGN_LEFT_MID, 16, 0);
+  lv_obj_t* chevron =
+      make_label(open_config_row, &lv_font_montserrat_20, kMuted, LV_SYMBOL_RIGHT);
+  lv_obj_align(chevron, LV_ALIGN_RIGHT_MID, -20, 0);
 
   settings_status = make_label(list, &font_small_14, kMuted, "");
   lv_obj_set_style_pad_top(settings_status, 8, 0);
@@ -810,6 +1305,12 @@ void apply_connection(bool connected) {
     lv_obj_clear_flag(offline_badge, LV_OBJ_FLAG_HIDDEN);
   }
   set_controls_enabled(connected);
+  set_actions_enabled(connected);
+  if (connected) {
+    lv_obj_clear_state(open_config_row, LV_STATE_DISABLED);
+  } else {
+    lv_obj_add_state(open_config_row, LV_STATE_DISABLED);
+  }
   refresh_settings_status(connected);
 }
 
@@ -850,6 +1351,21 @@ void handle_line(std::string& line) {
     apply_volume(message);
   } else if (strcmp(type, "display") == 0) {
     backlight.set_display_asleep(doc["asleep"] | false);
+  } else if (strcmp(type, "qa.layout") == 0) {
+    apply_actions_layout(doc["buttons"].as<JsonArrayConst>());
+  } else if (strcmp(type, "qa.state") == 0) {
+    apply_action_state(message);
+  } else if (strcmp(type, "qa.result") == 0) {
+    apply_action_result(message);
+  } else if (strcmp(type, "focus.config") == 0) {
+    apply_focus_config(message);
+  } else if (strcmp(type, "focus.stats") == 0) {
+    focus_sessions_today = doc["today"] | 0u;
+    render_focus();
+  } else if (strcmp(type, "focus.cmd") == 0) {
+    apply_focus_command(message);
+  } else if (strcmp(type, "settings.set") == 0) {
+    apply_settings_patch(message);
   } else if (strcmp(type, "debug.snap") == 0) {
     send_snapshot();
   } else if (strcmp(type, "debug.i2c") == 0) {
@@ -977,11 +1493,13 @@ void setup() {
   lv_indev_drv_register(&input_driver);
 
   build_shell();
+  build_alert();
   apply_settings();
   apply_connection(false);
   lv_timer_handler();
   update_backlight();
   send_ready();
+  send_settings();
   last_ready_ms = millis();
 }
 
@@ -996,12 +1514,19 @@ void loop() {
   }
   if (!connected && now - last_ready_ms >= 1000) {
     send_ready();
+    send_settings();
     last_ready_ms = now;
   }
   static uint32_t last_progress_ms = 0;
   if (now - last_progress_ms >= 250) {
     render_progress();
+    handle_focus_events(focus_timer.tick(now));
+    render_focus();
     last_progress_ms = now;
+  }
+  tick_action_flashes(now);
+  if (alert_until_ms != 0 && static_cast<int32_t>(alert_until_ms - now) <= 0) {
+    hide_alert();
   }
   update_backlight();
   lv_timer_handler();

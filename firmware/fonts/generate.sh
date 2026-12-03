@@ -11,3 +11,7 @@ gen() { # name ttf size
 gen font_title_28 BeVietnamPro-SemiBold.ttf 28
 gen font_body_18 BeVietnamPro-Medium.ttf 18
 gen font_small_14 BeVietnamPro-Regular.ttf 14
+# Timer countdown: digits and colon only.
+npx --yes --registry=https://registry.npmjs.org/ lv_font_conv@1.5.3 --font src/BeVietnamPro-SemiBold.ttf \
+  -r 0x30-0x3A --size 72 --bpp 4 --format lvgl --no-compress --lv-include lvgl.h \
+  --lv-font-name font_digits_72 -o ../src/fonts/font_digits_72.c

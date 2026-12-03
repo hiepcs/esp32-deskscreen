@@ -133,9 +133,115 @@ bool Backlight::wants_off(uint32_t now_ms) const {
   const bool long_offline =
       now_ms - last_host_ms_ >= kBacklightOfflineGraceMs;
   // Asleep/idle come from the host, so they only count while it's connected.
-  return (rules_.off_when_offline && long_offline) ||
-         (rules_.off_when_display_asleep && display_asleep_ && !long_offline) ||
+  const bool asleep =
+      rules_.off_when_display_asleep && display_asleep_ && !long_offline;
+  if (focus_active_) return asleep;
+  return (rules_.off_when_offline && long_offline) || asleep ||
          (rules_.off_when_idle && playback_ == Playback::idle && !long_offline);
+}
+
+void Backlight::wake(uint32_t now_ms, uint32_t ms) {
+  woken_ = true;
+  wake_until_ms_ = now_ms + ms;
+}
+
+const char* focus_event_name(FocusEvent event) {
+  switch (event) {
+    case FocusEvent::focus_start: return "focus_start";
+    case FocusEvent::focus_end: return "focus_end";
+    case FocusEvent::break_start: return "break_start";
+    case FocusEvent::break_end: return "break_end";
+    case FocusEvent::stopped: return "stopped";
+  }
+  return "stopped";
+}
+
+uint16_t FocusTimer::minutes_for(FocusPhase phase) const {
+  switch (phase) {
+    case FocusPhase::focus: return config_.focus_min;
+    case FocusPhase::short_break: return config_.short_min;
+    case FocusPhase::long_break: return config_.long_min;
+    case FocusPhase::idle: return 0;
+  }
+  return 0;
+}
+
+FocusPhase FocusTimer::break_after_focus() const {
+  return completed_ >= config_.rounds ? FocusPhase::long_break
+                                      : FocusPhase::short_break;
+}
+
+void FocusTimer::begin(FocusPhase phase, uint32_t now_ms) {
+  phase_ = phase;
+  paused_ = false;
+  total_ms_ = uint32_t(minutes_for(phase)) * 60000u;
+  end_ms_ = now_ms + total_ms_;
+}
+
+uint32_t FocusTimer::remaining_ms(uint32_t now_ms) const {
+  if (phase_ == FocusPhase::idle) return 0;
+  if (paused_) return paused_remaining_ms_;
+  const int32_t left = static_cast<int32_t>(end_ms_ - now_ms);
+  return left > 0 ? static_cast<uint32_t>(left) : 0;
+}
+
+void FocusTimer::finish_phase(bool completed, uint32_t now_ms,
+                              FocusEvents& events) {
+  if (phase_ == FocusPhase::focus) {
+    if (completed) ++completed_;
+    const FocusPhase next = break_after_focus();
+    events.push_back({completed ? FocusEvent::focus_end : FocusEvent::stopped,
+                      completed_, minutes_for(next)});
+    begin(next, now_ms);
+    events.push_back({FocusEvent::break_start, completed_, minutes_for(next)});
+  } else {
+    if (phase_ == FocusPhase::long_break) completed_ = 0;
+    events.push_back({FocusEvent::break_end, completed_, config_.focus_min});
+    begin(FocusPhase::focus, now_ms);
+    events.push_back({FocusEvent::focus_start, completed_, 0});
+  }
+}
+
+FocusEvents FocusTimer::toggle(uint32_t now_ms) {
+  FocusEvents events;
+  if (phase_ == FocusPhase::idle) {
+    completed_ = 0;
+    begin(FocusPhase::focus, now_ms);
+    events.push_back({FocusEvent::focus_start, completed_, 0});
+  } else if (paused_) {
+    paused_ = false;
+    end_ms_ = now_ms + paused_remaining_ms_;
+  } else {
+    paused_remaining_ms_ = remaining_ms(now_ms);
+    paused_ = true;
+  }
+  return events;
+}
+
+FocusEvents FocusTimer::stop(uint32_t) {
+  FocusEvents events;
+  if (phase_ != FocusPhase::idle) {
+    events.push_back({FocusEvent::stopped, completed_, 0});
+  }
+  phase_ = FocusPhase::idle;
+  paused_ = false;
+  completed_ = 0;
+  total_ms_ = 0;
+  return events;
+}
+
+FocusEvents FocusTimer::skip(uint32_t now_ms) {
+  FocusEvents events;
+  if (phase_ != FocusPhase::idle) finish_phase(false, now_ms, events);
+  return events;
+}
+
+FocusEvents FocusTimer::tick(uint32_t now_ms) {
+  FocusEvents events;
+  if (phase_ != FocusPhase::idle && !paused_ && remaining_ms(now_ms) == 0) {
+    finish_phase(true, now_ms, events);
+  }
+  return events;
 }
 
 void rotate_block_180(uint16_t* pixels, size_t count) {

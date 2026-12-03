@@ -208,6 +208,136 @@ void test_rotate_block_180() {
   rotate_block_180(odd, 0);
 }
 
+static FocusTimer short_timer() {
+  FocusTimer timer;
+  FocusConfig config;
+  config.focus_min = 2;
+  config.short_min = 1;
+  config.long_min = 3;
+  config.rounds = 2;
+  timer.configure(config);
+  return timer;
+}
+
+static void expect_events(const FocusEvents& events,
+                          std::vector<FocusEvent> expected) {
+  TEST_ASSERT_EQUAL_UINT32(expected.size(), events.size());
+  for (size_t i = 0; i < expected.size(); ++i) {
+    TEST_ASSERT_EQUAL_STRING(focus_event_name(expected[i]),
+                             focus_event_name(events[i].event));
+  }
+}
+
+void test_focus_start_and_count_down() {
+  FocusTimer timer = short_timer();
+  expect_events(timer.toggle(1000), {FocusEvent::focus_start});
+  TEST_ASSERT_TRUE(timer.phase() == FocusPhase::focus);
+  TEST_ASSERT_EQUAL_UINT32(120000, timer.total_ms());
+  TEST_ASSERT_EQUAL_UINT32(90000, timer.remaining_ms(31000));
+  TEST_ASSERT_TRUE(timer.tick(120999).empty());
+}
+
+void test_focus_end_goes_to_short_break_then_back() {
+  FocusTimer timer = short_timer();
+  timer.toggle(0);
+  FocusEvents events = timer.tick(120000);
+  expect_events(events, {FocusEvent::focus_end, FocusEvent::break_start});
+  TEST_ASSERT_EQUAL_UINT8(1, events[0].round);
+  TEST_ASSERT_EQUAL_UINT16(1, events[0].next_min);
+  TEST_ASSERT_TRUE(timer.phase() == FocusPhase::short_break);
+  events = timer.tick(180000);
+  expect_events(events, {FocusEvent::break_end, FocusEvent::focus_start});
+  TEST_ASSERT_EQUAL_UINT16(2, events[0].next_min);
+  TEST_ASSERT_TRUE(timer.phase() == FocusPhase::focus);
+}
+
+void test_long_break_after_configured_rounds_then_cycle_resets() {
+  FocusTimer timer = short_timer();
+  timer.toggle(0);
+  timer.tick(120000);   // focus 1 done -> short break
+  timer.tick(180000);   // -> focus 2
+  FocusEvents events = timer.tick(300000);  // focus 2 done -> long break
+  TEST_ASSERT_TRUE(timer.phase() == FocusPhase::long_break);
+  TEST_ASSERT_EQUAL_UINT8(2, events[0].round);
+  TEST_ASSERT_EQUAL_UINT16(3, events[0].next_min);
+  timer.tick(480000);   // long break over -> focus, new cycle
+  TEST_ASSERT_TRUE(timer.phase() == FocusPhase::focus);
+  TEST_ASSERT_EQUAL_UINT8(0, timer.completed_in_cycle());
+}
+
+void test_pause_and_resume_keep_remaining_time() {
+  FocusTimer timer = short_timer();
+  timer.toggle(0);
+  TEST_ASSERT_TRUE(timer.toggle(30000).empty());  // pause
+  TEST_ASSERT_TRUE(timer.paused());
+  TEST_ASSERT_EQUAL_UINT32(90000, timer.remaining_ms(500000));
+  TEST_ASSERT_TRUE(timer.tick(500000).empty());
+  timer.toggle(500000);  // resume
+  TEST_ASSERT_FALSE(timer.paused());
+  TEST_ASSERT_EQUAL_UINT32(90000, timer.remaining_ms(500000));
+  TEST_ASSERT_FALSE(timer.tick(589999).size() > 0);
+  TEST_ASSERT_TRUE(timer.tick(590000).size() == 2);
+}
+
+void test_skip_focus_doesnt_count() {
+  FocusTimer timer = short_timer();
+  timer.toggle(0);
+  FocusEvents events = timer.skip(10000);
+  expect_events(events, {FocusEvent::stopped, FocusEvent::break_start});
+  TEST_ASSERT_EQUAL_UINT8(0, events[0].round);
+  TEST_ASSERT_TRUE(timer.phase() == FocusPhase::short_break);
+  expect_events(timer.skip(20000), {FocusEvent::break_end, FocusEvent::focus_start});
+}
+
+void test_stop_resets_and_only_reports_when_running() {
+  FocusTimer timer = short_timer();
+  TEST_ASSERT_TRUE(timer.stop(0).empty());
+  timer.toggle(0);
+  timer.tick(120000);
+  expect_events(timer.stop(130000), {FocusEvent::stopped});
+  TEST_ASSERT_FALSE(timer.active());
+  TEST_ASSERT_EQUAL_UINT8(0, timer.completed_in_cycle());
+  TEST_ASSERT_EQUAL_UINT32(0, timer.remaining_ms(130000));
+}
+
+void test_focus_length_change_applies_to_next_focus() {
+  FocusTimer timer = short_timer();
+  timer.toggle(0);
+  timer.set_focus_minutes(5);
+  TEST_ASSERT_EQUAL_UINT32(120000, timer.total_ms());
+  timer.skip(0);
+  timer.skip(0);
+  TEST_ASSERT_EQUAL_UINT32(300000, timer.total_ms());
+}
+
+void test_focus_survives_millis_wrap() {
+  FocusTimer timer = short_timer();
+  const uint32_t near_wrap = 0xFFFFFFFFu - 1000;
+  timer.toggle(near_wrap);
+  TEST_ASSERT_EQUAL_UINT32(120000 - 2001, timer.remaining_ms(1000));
+}
+
+void test_running_focus_keeps_screen_on_except_display_sleep() {
+  Backlight light;
+  light.host_line(1000);
+  light.set_playback(Playback::idle);
+  light.set_focus_active(true);
+  TEST_ASSERT_TRUE(light.on(1000));
+  TEST_ASSERT_TRUE(light.on(1000 + kBacklightOfflineGraceMs * 3));
+  light.host_line(200000);
+  light.set_display_asleep(true);
+  TEST_ASSERT_FALSE(light.on(200000));
+}
+
+void test_wake_overrides_rules_for_a_while() {
+  Backlight light;
+  light.host_line(1000);
+  light.set_playback(Playback::idle);
+  light.wake(2000, 5000);
+  TEST_ASSERT_TRUE(light.on(6999));
+  TEST_ASSERT_FALSE(light.on(7000));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_format_time);
@@ -228,5 +358,15 @@ int main(int, char**) {
   RUN_TEST(test_stale_host_state_doesnt_keep_screen_dark_when_offline_rule_is_off);
   RUN_TEST(test_flip_maps_points_and_rects);
   RUN_TEST(test_rotate_block_180);
+  RUN_TEST(test_focus_start_and_count_down);
+  RUN_TEST(test_focus_end_goes_to_short_break_then_back);
+  RUN_TEST(test_long_break_after_configured_rounds_then_cycle_resets);
+  RUN_TEST(test_pause_and_resume_keep_remaining_time);
+  RUN_TEST(test_skip_focus_doesnt_count);
+  RUN_TEST(test_stop_resets_and_only_reports_when_running);
+  RUN_TEST(test_focus_length_change_applies_to_next_focus);
+  RUN_TEST(test_focus_survives_millis_wrap);
+  RUN_TEST(test_running_focus_keeps_screen_on_except_display_sleep);
+  RUN_TEST(test_wake_overrides_rules_for_a_while);
   return UNITY_END();
 }

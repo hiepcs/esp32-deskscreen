@@ -5,7 +5,11 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use deskscreen_bridge::config::Config;
 use deskscreen_bridge::control::{self, Request};
+use deskscreen_bridge::controller::{self, Controller, Effect};
+use deskscreen_bridge::effects;
+use deskscreen_bridge::ipc::{self, Call};
 use deskscreen_bridge::now_playing::StreamLine;
 use deskscreen_bridge::outbox::{Notice, Outbox};
 use deskscreen_bridge::protocol::{
@@ -20,6 +24,8 @@ use serialport::SerialPort;
 const TICK: Duration = Duration::from_millis(250);
 const RECONNECT_EVERY: Duration = Duration::from_secs(2);
 const POLL_EVERY: Duration = Duration::from_secs(1);
+const CONFIG_CHECK_EVERY: Duration = Duration::from_secs(2);
+const DATE_CHECK_EVERY: Duration = Duration::from_secs(60);
 
 const USAGE: &str = "\
 deskscreen-bridge — feeds the deskscreen ESP32 panel
@@ -35,8 +41,10 @@ USAGE:
 
 enum Event {
     Input(Input),
+    Control(controller::Input),
     Device { generation: u64, event: DeviceEvent },
     SerialLost { generation: u64 },
+    Ipc(Call),
 }
 
 struct MacEnvironment {
@@ -131,6 +139,7 @@ fn run(explicit_port: Option<String>) -> std::io::Result<()> {
         env!("CARGO_PKG_VERSION"),
         media_control.display()
     );
+    let paths = install::Paths::current()?;
 
     let (events, inbox) = mpsc::channel::<Event>();
     macos::spawn_now_playing_stream(media_control.clone(), events.clone(), |line| match line {
@@ -140,13 +149,17 @@ fn run(explicit_port: Option<String>) -> std::io::Result<()> {
     });
     spawn_system_poller(events.clone());
     let commands = spawn_command_worker(media_control, events.clone());
+    if let Err(error) = ipc::serve(&paths.support_dir, events.clone(), Event::Ipc) {
+        log!("config app socket unavailable: {error}");
+    }
 
-    event_loop(explicit_port, &events, &inbox, &commands);
+    event_loop(explicit_port, &paths, &events, &inbox, &commands);
     Ok(())
 }
 
 fn spawn_system_poller(events: Sender<Event>) {
     thread::spawn(move || {
+        let mut last_date_check: Option<Instant> = None;
         loop {
             let asleep = macos::main_display_asleep();
             if events
@@ -155,12 +168,22 @@ fn spawn_system_poller(events: Sender<Event>) {
             {
                 return;
             }
-            let reading = volume::read().unwrap_or(VolumeReading {
-                level: None,
-                muted: false,
-            });
-            if events.send(Event::Input(Input::Volume(reading))).is_err() {
-                return;
+            let (reading, input_level) = volume::read_with_input().unwrap_or((
+                VolumeReading {
+                    level: None,
+                    muted: false,
+                },
+                None,
+            ));
+            let _ = events.send(Event::Input(Input::Volume(reading)));
+            if let Some(level) = input_level {
+                let _ = events.send(Event::Control(controller::Input::MicMuted(level == 0)));
+            }
+            if last_date_check.is_none_or(|at| at.elapsed() >= DATE_CHECK_EVERY) {
+                last_date_check = Some(Instant::now());
+                if let Some(date) = effects::local_date() {
+                    let _ = events.send(Event::Control(controller::Input::Today(date)));
+                }
             }
             thread::sleep(POLL_EVERY);
         }
@@ -182,6 +205,50 @@ fn spawn_command_worker(media_control: PathBuf, events: Sender<Event>) -> Sender
         }
     });
     sender
+}
+
+/// Runs controller effects off the main loop; outcomes come back as events.
+fn run_effects(
+    effects: Vec<Effect>,
+    paths: &install::Paths,
+    events: &Sender<Event>,
+    commands: &Sender<Action>,
+) {
+    for effect in effects {
+        match effect {
+            Effect::Media(action) => {
+                let _ = commands.send(action);
+            }
+            Effect::SaveStats { date, count } => effects::save_stats(
+                &paths.support_dir.join("stats.json"),
+                &effects::Stats {
+                    date,
+                    focus_sessions: count,
+                },
+            ),
+            effect => {
+                let events = events.clone();
+                thread::spawn(move || match effect {
+                    Effect::RunAction { index, kind } => {
+                        let ok = effects::run_action(&kind);
+                        let _ = events
+                            .send(Event::Control(controller::Input::ActionDone { index, ok }));
+                    }
+                    Effect::SetMicMuted(muted) => {
+                        if !effects::set_mic_muted(muted) {
+                            log!("could not change the microphone level");
+                        }
+                    }
+                    Effect::Shortcut(name) => {
+                        effects::run_shortcut(&name);
+                    }
+                    Effect::Notify { title, body } => effects::notify(&title, &body),
+                    Effect::OpenConfigApp => effects::open_config_app(),
+                    Effect::Media(_) | Effect::SaveStats { .. } => unreachable!(),
+                });
+            }
+        }
+    }
 }
 
 fn spawn_serial_reader(port: Box<dyn SerialPort>, generation: u64, events: Sender<Event>) {
@@ -211,6 +278,7 @@ struct Link {
     port: Box<dyn SerialPort>,
     path: String,
     generation: u64,
+    firmware: Option<String>,
 }
 
 fn try_connect(explicit: Option<&str>, generation: u64, events: &Sender<Event>) -> Option<Link> {
@@ -245,6 +313,7 @@ fn try_connect(explicit: Option<&str>, generation: u64, events: &Sender<Event>) 
         port,
         path,
         generation,
+        firmware: None,
     })
 }
 
@@ -265,8 +334,50 @@ fn send(link: &mut Option<Link>, messages: &[HostMessage]) {
     }
 }
 
+/// `config.toml` as last seen: modification time and any parse error.
+struct ConfigFile {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    error: Option<String>,
+}
+
+impl ConfigFile {
+    fn modified_now(&self) -> Option<SystemTime> {
+        std::fs::metadata(&self.path)
+            .and_then(|m| m.modified())
+            .ok()
+    }
+}
+
+fn load_config(file: &mut ConfigFile) -> Config {
+    match Config::load_or_create(&file.path) {
+        Ok(Ok(config)) => {
+            file.modified = file.modified_now();
+            config
+        }
+        Ok(Err(invalid)) => {
+            log!(
+                "{} is invalid ({invalid}); using defaults",
+                file.path.display()
+            );
+            file.modified = file.modified_now();
+            file.error = Some(invalid.0);
+            Config::default()
+        }
+        Err(error) => {
+            log!(
+                "could not read {}: {error}; using defaults",
+                file.path.display()
+            );
+            file.error = Some(error.to_string());
+            Config::default()
+        }
+    }
+}
+
 fn event_loop(
     explicit_port: Option<String>,
+    paths: &install::Paths,
     events: &Sender<Event>,
     inbox: &Receiver<Event>,
     commands: &Sender<Action>,
@@ -281,11 +392,24 @@ fn event_loop(
     let mut session = Session::new(MacEnvironment {
         app_names: macos::AppNames::default(),
     });
+
+    let mut config_file = ConfigFile {
+        path: paths.support_dir.join("config.toml"),
+        modified: None,
+        error: None,
+    };
+    let config = load_config(&mut config_file);
+    let today = effects::local_date().unwrap_or_default();
+    let sessions = effects::load_stats(&paths.support_dir.join("stats.json"))
+        .filter(|stats| stats.date == today)
+        .map_or(0, |stats| stats.focus_sessions);
+    let mut controller = Controller::new(config, today, sessions);
+
     let mut link: Option<Link> = None;
     let mut generation = 0_u64;
     let mut last_connect_attempt: Option<Instant> = None;
     let mut last_tick = Instant::now();
-    let support_dir = install::Paths::current().map(|p| p.support_dir).ok();
+    let mut last_config_check = Instant::now();
     let mut snapshot: Option<control::Snapshot> = None;
     let mut outbox = Outbox::new();
 
@@ -303,14 +427,20 @@ fn event_loop(
         };
         let current = link.as_ref().map(|l| l.generation);
         let mut outgoing = Vec::new();
+        let mut control_input: Option<controller::Input> = None;
         match event {
             Some(Event::Input(input)) => outgoing = session.handle(input, clock()),
+            Some(Event::Control(input)) => control_input = Some(input),
             Some(Event::Device { generation, event }) if Some(generation) == current => match event
             {
                 DeviceEvent::Message(DeviceMessage::Ready { fw }) => {
                     log!("device ready (firmware {fw})");
+                    if let Some(active) = link.as_mut() {
+                        active.firmware = Some(fw);
+                    }
                     outbox.clear();
                     outgoing = session.handle(Input::DeviceReady, clock());
+                    control_input = Some(controller::Input::DeviceReady);
                 }
                 DeviceEvent::Message(DeviceMessage::Command { action }) => {
                     let _ = commands.send(action);
@@ -331,6 +461,23 @@ fn event_loop(
                         snapshot = None;
                     }
                 }
+                DeviceEvent::Message(DeviceMessage::QaPress { index }) => {
+                    control_input = Some(controller::Input::Press(index));
+                }
+                DeviceEvent::Message(DeviceMessage::FocusEvent {
+                    event,
+                    round,
+                    next_min,
+                }) => {
+                    log!("focus: {event:?} (round {round})");
+                    control_input = Some(controller::Input::Focus { event, next_min });
+                }
+                DeviceEvent::Message(DeviceMessage::Settings(settings)) => {
+                    control_input = Some(controller::Input::DeviceSettings(settings));
+                }
+                DeviceEvent::Message(DeviceMessage::AppOpen) => {
+                    control_input = Some(controller::Input::AppOpen);
+                }
                 DeviceEvent::Unknown | DeviceEvent::Noise => {}
                 DeviceEvent::Malformed => log!("device sent a malformed line"),
                 DeviceEvent::UnsupportedVersion(version) => {
@@ -342,14 +489,39 @@ fn event_loop(
                 link = None;
                 outbox.clear();
             }
+            Some(Event::Ipc(call)) => {
+                let (reply, input) =
+                    answer_ipc(call.request, &controller, &link, paths, &mut config_file);
+                let _ = call.reply.send(reply);
+                control_input = input;
+            }
             Some(_) | None => {}
+        }
+        if let Some(input) = control_input {
+            let out = controller.handle(input);
+            outgoing.extend(out.messages);
+            run_effects(out.effects, paths, events, commands);
         }
         let outgoing = outbox.push(outgoing, clock().mono_ms);
         send(&mut link, &outgoing);
 
+        if last_config_check.elapsed() >= CONFIG_CHECK_EVERY {
+            last_config_check = Instant::now();
+            if config_file.modified_now() != config_file.modified {
+                config_file.error = None;
+                let config = load_config(&mut config_file);
+                if config_file.error.is_none() {
+                    log!("reloaded {}", config_file.path.display());
+                    let out = controller.handle(controller::Input::ConfigChanged(config));
+                    let messages = outbox.push(out.messages, clock().mono_ms);
+                    send(&mut link, &messages);
+                }
+            }
+        }
+
         if last_tick.elapsed() >= TICK {
             last_tick = Instant::now();
-            match support_dir.as_deref().and_then(control::take) {
+            match control::take(&paths.support_dir) {
                 Some(Request::Snapshot(out)) => {
                     snapshot = Some(control::Snapshot::new(out));
                     send(&mut link, &[HostMessage::DebugSnap]);
@@ -370,6 +542,65 @@ fn event_loop(
             tick = outbox.push(tick, clock().mono_ms);
             tick.extend(retry);
             send(&mut link, &tick);
+        }
+    }
+}
+
+/// Answers a Deskscreen.app request; may produce a controller input to apply.
+fn answer_ipc(
+    request: ipc::Request,
+    controller: &Controller,
+    link: &Option<Link>,
+    paths: &install::Paths,
+    config_file: &mut ConfigFile,
+) -> (serde_json::Value, Option<controller::Input>) {
+    use serde_json::json;
+    match request {
+        ipc::Request::Status => (
+            ipc::ok(json!({
+                "connected": link.as_ref().is_some_and(|l| l.firmware.is_some()),
+                "port": link.as_ref().map(|l| l.path.clone()),
+                "firmware": link.as_ref().and_then(|l| l.firmware.clone()),
+                "bridge_version": env!("CARGO_PKG_VERSION"),
+                "config_path": config_file.path,
+                "config_error": config_file.error,
+                "log_path": paths.log_file,
+                "focus_sessions_today": controller.sessions_today(),
+            })),
+            None,
+        ),
+        ipc::Request::GetConfig => (ipc::ok(json!({ "config": controller.config() })), None),
+        ipc::Request::SetConfig { config } => {
+            if let Err(invalid) = config.validate() {
+                return (ipc::error(invalid.0), None);
+            }
+            if let Err(error) = config.save(&config_file.path) {
+                return (ipc::error(format!("could not save: {error}")), None);
+            }
+            config_file.modified = config_file.modified_now();
+            config_file.error = None;
+            (
+                ipc::ok(json!({})),
+                Some(controller::Input::ConfigChanged(config)),
+            )
+        }
+        ipc::Request::GetSettings => (ipc::ok(json!({ "settings": controller.settings() })), None),
+        ipc::Request::SetSettings { settings } => {
+            if controller.settings().is_none() {
+                return (ipc::error("the screen isn't connected"), None);
+            }
+            (
+                ipc::ok(json!({})),
+                Some(controller::Input::SetSettings(settings)),
+            )
+        }
+        ipc::Request::Restart => {
+            log!("restart requested by the config app");
+            thread::spawn(|| {
+                thread::sleep(Duration::from_millis(200));
+                std::process::exit(0);
+            });
+            (ipc::ok(json!({})), None)
         }
     }
 }
