@@ -80,6 +80,32 @@ struct InjectedGesture {
   lv_point_t from{};
   lv_point_t to{};
 } injected;
+
+// Movement during the current press. LVGL still "clicks" a drag that had
+// nothing to scroll (e.g. swiping past the last page), so handlers ignore
+// presses that moved more than this.
+constexpr int kTapSlopPx = 20;
+bool touch_was_pressed = false;
+bool press_moved = false;
+lv_point_t press_start{};
+
+void track_press(const lv_indev_data_t* data) {
+  if (data->state != LV_INDEV_STATE_PRESSED) {
+    touch_was_pressed = false;  // keep press_moved for the CLICKED that follows
+    return;
+  }
+  if (!touch_was_pressed) {
+    press_start = data->point;
+    press_moved = false;
+  } else if (abs(data->point.x - press_start.x) + abs(data->point.y - press_start.y) >
+             kTapSlopPx) {
+    press_moved = true;
+  }
+  touch_was_pressed = true;
+}
+
+// True if the click that just fired was a real tap.
+bool is_tap() { return !press_moved; }
 uint32_t last_ready_ms = 0;
 std::string serial_line;
 // UART receive errors, counted in the driver's event task, reported from loop.
@@ -232,7 +258,7 @@ void flush_display(lv_disp_drv_t* display, const lv_area_t* area,
   lv_disp_flush_ready(display);
 }
 
-void read_touch(lv_indev_drv_t*, lv_indev_data_t* data) {
+void read_touch_raw(lv_indev_drv_t*, lv_indev_data_t* data) {
   const uint32_t since = millis() - injected.start_ms;
   if (injected.duration_ms > 0 && since < injected.duration_ms) {
     data->state = LV_INDEV_STATE_PRESSED;
@@ -261,6 +287,11 @@ void read_touch(lv_indev_drv_t*, lv_indev_data_t* data) {
   const int y = touch.points[0].y;
   data->point.x = settings.flip ? x : desk::Flip::point(x, kWidth);
   data->point.y = settings.flip ? y : desk::Flip::point(y, kHeight);
+}
+
+void read_touch(lv_indev_drv_t* driver, lv_indev_data_t* data) {
+  read_touch_raw(driver, data);
+  track_press(data);
 }
 
 void update_backlight() {
@@ -399,11 +430,12 @@ void set_controls_enabled(bool enabled) {
 }
 
 // ---- Music page ------------------------------------------------------------
-void on_prev(lv_event_t*) { send_command("prev"); }
-void on_next(lv_event_t*) { send_command("next"); }
-void on_vol_down(lv_event_t*) { send_command("vol_down"); }
-void on_vol_up(lv_event_t*) { send_command("vol_up"); }
+void on_prev(lv_event_t*) { if (is_tap()) send_command("prev"); }
+void on_next(lv_event_t*) { if (is_tap()) send_command("next"); }
+void on_vol_down(lv_event_t*) { if (is_tap()) send_command("vol_down"); }
+void on_vol_up(lv_event_t*) { if (is_tap()) send_command("vol_up"); }
 void on_play(lv_event_t*) {
+  if (!is_tap()) return;
   send_command("toggle");
   // Optimistic: flip now, the next np.track confirms or corrects it.
   const bool now_playing = playback != desk::Playback::playing;
@@ -673,6 +705,7 @@ void style_action_slot(ActionSlot& slot) {
 }
 
 void on_action(lv_event_t* event) {
+  if (!is_tap()) return;
   const auto index =
       static_cast<unsigned>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(event)));
   StaticJsonDocument<64> out;
@@ -967,10 +1000,11 @@ void handle_focus_events(const desk::FocusEvents& events) {
   render_focus();
 }
 
-void on_focus_start(lv_event_t*) { handle_focus_events(focus_timer.toggle(millis())); render_focus(); }
-void on_focus_stop(lv_event_t*) { handle_focus_events(focus_timer.stop(millis())); render_focus(); }
-void on_focus_skip(lv_event_t*) { handle_focus_events(focus_timer.skip(millis())); }
+void on_focus_start(lv_event_t*) { if (!is_tap()) return; handle_focus_events(focus_timer.toggle(millis())); render_focus(); }
+void on_focus_stop(lv_event_t*) { if (!is_tap()) return; handle_focus_events(focus_timer.stop(millis())); render_focus(); }
+void on_focus_skip(lv_event_t*) { if (!is_tap()) return; handle_focus_events(focus_timer.skip(millis())); }
 void on_focus_chip(lv_event_t* event) {
+  if (!is_tap()) return;
   const size_t index = reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
   if (focus_choices[index] != 0) focus_timer.set_focus_minutes(focus_choices[index]);
   render_focus();
@@ -1129,6 +1163,7 @@ void set_setting(const SettingDef& def, bool value) {
 }
 
 void on_setting_row(lv_event_t* event) {
+  if (!is_tap()) return;
   const size_t index = reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
   const SettingDef& def = kSettings[index];
   set_setting(def, !setting_value(def.id));
@@ -1148,7 +1183,7 @@ void apply_settings_patch(JsonObjectConst patch) {
 
 lv_obj_t* open_config_row = nullptr;
 
-void on_open_config(lv_event_t*) { send_line("app.open"); }
+void on_open_config(lv_event_t*) { if (is_tap()) send_line("app.open"); }
 
 void build_settings_page(lv_obj_t* tile) {
   lv_obj_t* heading = make_label(tile, &font_title_28, kInk, "Settings");
