@@ -5,13 +5,26 @@ The screen is a set of pages you swipe between:
 
 - **Music**: what's playing on the Mac (Octave, Music, Spotify, a browser…),
   with album art, progress, previous / play-pause / next and system volume.
-- **Settings** (swipe left): flip the screen 180° for mounting upside down, and
-  choose which conditions turn the screen off. Saved on the board.
+- **Quick actions**: a 3×3 grid of buttons that act on the Mac: mic mute (shows
+  state), lock, display sleep, play/pause, focus timer, a Shortcut, opening an
+  app or URL, or a shell command. ✓ / ✗ shows whether it worked.
+- **Focus**: a Pomodoro timer (25/5, a long break after 4 rounds, 15/25/50
+  choices) that runs on the screen. The Mac turns Do Not Disturb on and off,
+  notifies you when a session ends and counts sessions per day.
+- **Settings**: flip the screen 180°, choose which conditions turn it off, and
+  open the config app on the Mac. Saved on the board.
+
+**Deskscreen.app** (in `~/Applications`) configures it all: the button grid
+(icons, labels, colours, what they run, drag to reorder), timer lengths and
+Do Not Disturb shortcuts, the screen settings, and the bridge's status. Changes
+reach the screen immediately.
 
 ```
-firmware/   ESP32 firmware (PlatformIO, LVGL 8.4) — page shell + Music page
-bridge/     deskscreen-bridge, the Mac side (Rust) — Now Playing → screen, buttons → Mac
-protocol/   newline-JSON serial protocol + shared fixtures
+firmware/   ESP32 firmware (PlatformIO, LVGL 8.4): page shell and pages
+bridge/     deskscreen-bridge, the Mac side (Rust): Now Playing, actions, config, socket API
+app/        Deskscreen.app (SwiftUI, built without Xcode): configuration UI
+assets/     Material Symbols icon subset shared by all three
+protocol/   newline-JSON serial protocol + socket API + shared fixtures
 docs/       hardware notes and qualification records
 ```
 
@@ -19,7 +32,7 @@ docs/       hardware notes and qualification records
 
 - `brew install media-control`. Reads Now Playing (art included) and sends
   play/next/prev; macOS 15.4+ no longer lets ordinary apps do this.
-- Rust 1.85+, PlatformIO (`pio`).
+- Rust 1.85+, PlatformIO (`pio`), Xcode Command Line Tools (Swift 6) for the app.
 
 ## Install
 
@@ -27,7 +40,22 @@ docs/       hardware notes and qualification records
 cd firmware && pio run -e deskscreen -t upload --upload-port /dev/cu.usbserial-XXXX
 cd .. && cargo build --release
 ./target/release/deskscreen-bridge install    # LaunchAgent, starts at login
+app/build.sh                                  # Deskscreen.app → ~/Applications
 ```
+
+Deskscreen.app bundles the bridge too: on a fresh Mac its **Start bridge**
+button installs the LaunchAgent.
+
+### Do Not Disturb shortcuts (optional)
+
+macOS has no command for Focus modes, so the bridge runs Shortcuts. In the
+Shortcuts app create:
+
+- **deskscreen focus on**: *Set Focus* → Do Not Disturb → On (run at focus start)
+- **deskscreen focus off**: *Set Focus* → Do Not Disturb → Off (run at focus end/stop)
+- **deskscreen dnd toggle**: *Set Focus* → Do Not Disturb → Toggle (the default DND button)
+
+Missing shortcuts are skipped and logged. Names can be changed in the app.
 
 Logs: `~/Library/Logs/deskscreen/bridge.log`. Remove with
 `deskscreen-bridge uninstall`.
@@ -46,8 +74,14 @@ Logs: `~/Library/Logs/deskscreen/bridge.log`. Remove with
 
 ## Development
 
+Configuration lives in `~/Library/Application Support/deskscreen/config.toml`
+(edited by the app; hand edits are picked up within 2 s). Focus session
+counts are in `stats.json` next to it.
+
 ```sh
-cargo test                      # bridge: protocol, session rules, text, art, outbox
+cargo test                      # bridge: protocol, session, controller, config, socket, art…
+(cd app && swift test)          # app: models match the bridge's JSON
+app/.build/release/Deskscreen --snapshot /tmp/shots   # render the app's sections to PNGs
 cd firmware && pio test -e native   # device logic: backlight, art assembly, base64, time
 deskscreen-bridge snapshot out.png  # what the panel shows right now (bridge running)
 deskscreen-bridge tap 240 394       # simulate a touch (this one is play/pause)

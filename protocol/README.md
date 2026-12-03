@@ -20,6 +20,10 @@ pages can add messages without breaking older peers.
 | `np.art_ack` | `id`, `ofs`, `ok` (bool) | One `np.art` chunk was processed. `ok: false` = rejected (bad base64, gap, too large). |
 | `log` | `msg` | Diagnostic text (e.g. `art_decode_failed`, `uart_errors …`). |
 | `debug.row` | `y`, `d` | Reply to `debug.snap`: base64 of one framebuffer row, 480 little-endian RGB565 pixels. |
+| `qa.press` | `index` | A Quick actions button was tapped (index into the last `qa.layout`). |
+| `focus.event` | `event`, `round`, `next_min` | Timer phase change: `focus_start`, `focus_end` (completed), `break_start`, `break_end`, `stopped` (stopped, or focus skipped). `round` = completed focus sessions this cycle; `next_min` = length of the phase that follows. |
+| `settings` | `flip`, `off_idle`, `off_sleep`, `off_offline` | The device's stored settings. Sent right after every `ready` and after every change. |
+| `app.open` | — | "Open config on Mac" was tapped on the Settings page. |
 
 ## Host → device
 
@@ -30,6 +34,13 @@ pages can add messages without breaking older peers.
 | `np.track` | see below | Current Now Playing state. Sent on change and with every `ready`. |
 | `np.vol` | `level` (0–100 or `null`), `muted` (bool) | System output volume. `null` when the output device has no software volume. |
 | `np.art` | `id`, `len`, `ofs`, `d` | One chunk of baseline JPEG album art (≤ 96 KB total). `d` is base64 of at most 3072 raw bytes. Chunks are sent in order; the image is complete when `ofs + decoded(d).len == len`. |
+| `qa.layout` | `buttons[]`: `icon`, `icon_active`, `label`, `color`, `toggle` | The Quick actions grid, ≤ 9 buttons in order. `icon` is one Material Symbols glyph (UTF-8, `assets/icons/icons.tsv`); `icon_active` replaces it while a toggle is active (may be empty); `color` is 0xRRGGBB. |
+| `qa.state` | `index`, `active` | Live state of a toggle button (mic muted). |
+| `qa.result` | `index`, `ok` | Outcome of a non-toggle press; the device flashes ✓ / ✗. |
+| `focus.config` | `focus_min`, `choices[]`, `short_min`, `long_min`, `rounds` | Timer lengths. They apply from the next phase. |
+| `focus.stats` | `today` | Completed focus sessions today (Mac local date). |
+| `focus.cmd` | `action`: `toggle` \| `stop` | Start/pause/resume, or stop, the device's timer. |
+| `settings.set` | any of `flip`, `off_idle`, `off_sleep`, `off_offline` | Change device settings; the device persists them and answers with `settings`. |
 | `debug.snap` | — | Debug: stream the framebuffer back as 480 `debug.row` lines (~6 s). |
 | `debug.tap` | `x`, `y` | Debug: a synthetic 120 ms touch at screen coordinates. |
 | `debug.swipe` | `x1`, `y1`, `x2`, `y2` | Debug: a synthetic 250 ms drag. |
@@ -60,3 +71,25 @@ Without this, bursts lose bytes: see `docs/hardware.md`.
 
 See `fixtures/` — every line there is a valid message, and the bridge's tests
 parse and re-encode each one.
+
+## Focus timer ownership
+
+The device runs the timer, so it keeps going while the Mac is away. The Mac
+reacts to `focus.event`: it runs the Do Not Disturb shortcuts, sends
+notifications and counts sessions per day (`stats.json`), sending the count back
+as `focus.stats`.
+
+## Deskscreen.app socket API
+
+`~/Library/Application Support/deskscreen/bridge.sock`, mode 0600. Each
+connection carries one JSON request line and gets one JSON response line back:
+`{"ok":true,"data":…}` or `{"ok":false,"error":"…"}`.
+
+| `op` | Fields | `data` |
+| --- | --- | --- |
+| `status` | — | `connected`, `port`, `firmware`, `bridge_version`, `config_path`, `config_error`, `log_path`, `focus_sessions_today` |
+| `get_config` | — | `config` (the `config.toml` structure as JSON) |
+| `set_config` | `config` | validates, saves `config.toml`, sends changes to the device |
+| `get_settings` | — | `settings` (`null` while no device is connected) |
+| `set_settings` | `settings` (partial) | forwarded as `settings.set` |
+| `restart` | — | the bridge exits and launchd starts it again |

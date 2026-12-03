@@ -414,6 +414,10 @@ fn event_loop(
     let mut outbox = Outbox::new();
 
     loop {
+        // However the link was lost (read error, write error), forget device state.
+        if link.is_none() && controller.settings().is_some() {
+            controller.handle(controller::Input::DeviceLost);
+        }
         if link.is_none() && last_connect_attempt.is_none_or(|at| at.elapsed() >= RECONNECT_EVERY) {
             last_connect_attempt = Some(Instant::now());
             generation += 1;

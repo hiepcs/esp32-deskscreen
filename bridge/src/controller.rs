@@ -31,6 +31,8 @@ pub enum Effect {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
     DeviceReady,
+    /// The serial link went away.
+    DeviceLost,
     Press(u8),
     /// Outcome of a `RunAction`.
     ActionDone {
@@ -102,6 +104,7 @@ impl Controller {
                     today: self.sessions_today,
                 });
             }
+            Input::DeviceLost => self.settings = None,
             Input::Press(index) => self.press(index, &mut out),
             Input::ActionDone { index, ok } => {
                 if !self.is_toggle(index) {
@@ -541,6 +544,9 @@ mod tests {
             vec![HostMessage::SettingsSet(patch)]
         );
         c.handle(Input::DeviceReady);
+        assert_eq!(c.settings(), None);
+        c.handle(Input::DeviceSettings(s));
+        c.handle(Input::DeviceLost);
         assert_eq!(c.settings(), None);
     }
 
