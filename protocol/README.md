@@ -22,7 +22,7 @@ pages can add messages without breaking older peers.
 | `debug.row` | `y`, `d` | Reply to `debug.snap`: base64 of one framebuffer row, 480 little-endian RGB565 pixels. |
 | `qa.press` | `index` | A Quick actions button was tapped (index into the last `qa.layout`). |
 | `focus.event` | `event`, `round`, `next_min` | Timer phase change: `focus_start`, `focus_end` (completed), `break_start`, `break_end`, `stopped` (stopped, or focus skipped). `round` = completed focus sessions this cycle; `next_min` = length of the phase that follows. |
-| `settings` | `flip`, `off_idle`, `off_sleep`, `off_offline` | The device's stored settings. Sent right after every `ready` and after every change. |
+| `settings` | `flip`, `nav_tabs`, `nav_dots`, `nav_hold`, `off_idle`, `off_sleep`, `off_offline` | The device's stored settings. Sent right after every `ready` and after every change. |
 | `app.open` | — | "Open config on Mac" was tapped on the Settings page. |
 
 ## Host → device
@@ -40,9 +40,9 @@ pages can add messages without breaking older peers.
 | `focus.config` | `focus_min`, `choices[]`, `short_min`, `long_min`, `rounds` | Timer lengths. They apply from the next phase. |
 | `focus.stats` | `today` | Completed focus sessions today (Mac local date). |
 | `focus.cmd` | `action`: `toggle` \| `stop` | Start/pause/resume, or stop, the device's timer. |
-| `settings.set` | any of `flip`, `off_idle`, `off_sleep`, `off_offline` | Change device settings; the device persists them and answers with `settings`. |
+| `settings.set` | any of the `settings` keys | Change device settings; the device persists them and answers with `settings`. |
 | `debug.snap` | — | Debug: stream the framebuffer back as 480 `debug.row` lines (~6 s). |
-| `debug.tap` | `x`, `y` | Debug: a synthetic 120 ms touch at screen coordinates. |
+| `debug.tap` | `x`, `y`, optional `ms` | Debug: a synthetic touch at screen coordinates, 120 ms unless `ms` is given. |
 | `debug.swipe` | `x1`, `y1`, `x2`, `y2` | Debug: a synthetic 250 ms drag. |
 | `debug.i2c` | — | Debug: device replies with a `log` listing I²C addresses that respond. |
 

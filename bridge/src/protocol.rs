@@ -63,9 +63,14 @@ pub enum HostMessage {
     /// Debug: ask the device to stream its framebuffer as `debug.row`s.
     #[serde(rename = "debug.snap")]
     DebugSnap,
-    /// Debug: a synthetic 120 ms touch at (x, y).
+    /// Debug: a synthetic touch at (x, y), 120 ms unless `ms` is given.
     #[serde(rename = "debug.tap")]
-    DebugTap { x: u16, y: u16 },
+    DebugTap {
+        x: u16,
+        y: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ms: Option<u16>,
+    },
     /// Debug: a synthetic 250 ms drag from (x1, y1) to (x2, y2).
     #[serde(rename = "debug.swipe")]
     DebugSwipe { x1: u16, y1: u16, x2: u16, y2: u16 },
@@ -123,10 +128,22 @@ pub enum FocusAction {
     Stop,
 }
 
+fn yes() -> bool {
+    true
+}
+
 /// Settings stored on the device (its Settings page).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceSettings {
     pub flip: bool,
+    /// Page navigation besides flicking: tab bar, tappable dots, hold for picker.
+    /// Default on for firmware that predates them.
+    #[serde(default = "yes")]
+    pub nav_tabs: bool,
+    #[serde(default = "yes")]
+    pub nav_dots: bool,
+    #[serde(default = "yes")]
+    pub nav_hold: bool,
     pub off_idle: bool,
     pub off_sleep: bool,
     pub off_offline: bool,
@@ -136,6 +153,12 @@ pub struct DeviceSettings {
 pub struct SettingsPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flip: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nav_tabs: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nav_dots: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nav_hold: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub off_idle: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -323,6 +346,17 @@ mod tests {
             decode_device(b"[   514][E][Preferences.cpp:483] getString(): fail"),
             DeviceEvent::Noise
         );
+    }
+
+    #[test]
+    fn settings_from_older_firmware_default_navigation_on() {
+        let event = decode_device(
+            br#"{"t":"settings","v":1,"flip":false,"off_idle":true,"off_sleep":true,"off_offline":true}"#,
+        );
+        let DeviceEvent::Message(DeviceMessage::Settings(settings)) = event else {
+            panic!("{event:?}")
+        };
+        assert!(settings.nav_tabs && settings.nav_dots && settings.nav_hold);
     }
 
     #[test]

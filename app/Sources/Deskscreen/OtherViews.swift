@@ -80,6 +80,18 @@ struct ScreenView: View {
                 toggle("Flip screen", "Turn the picture upside down, for mounting it that way.", "flip", \.flip)
             }
             Section {
+                toggle("Tab bar", "Page icons along the bottom of the screen.", "nav_tabs", \.navTabs)
+                toggle("Tap page dots", "Tap a dot to jump to its page (when the tab bar is off).",
+                       "nav_dots", \.navDots)
+                toggle("Hold for page picker", "Press anywhere for a moment to choose a page.",
+                       "nav_hold", \.navHold)
+            } header: {
+                Text("Changing pages")
+            } footer: {
+                Text("A quick sideways flick anywhere always changes page.")
+                    .foregroundStyle(.secondary)
+            }
+            Section {
                 toggle("When idle", "After 10 minutes with nothing playing.", "off_idle", \.offIdle)
                 toggle("With the Mac's display", "When the Mac's display goes to sleep.", "off_sleep", \.offSleep)
                 toggle("When offline", "30 seconds after losing the Mac.", "off_offline", \.offOffline)

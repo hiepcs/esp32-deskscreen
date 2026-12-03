@@ -48,9 +48,10 @@ private let bridgeJSON = """
     #expect(status.connected)
     #expect(status.focusSessionsToday == 1)
     let settings = try BridgeClient.decoder.decode(DeviceSettings.self, from: Data("""
-    {"flip":true,"off_idle":false,"off_offline":true,"off_sleep":false}
+    {"flip":true,"nav_tabs":true,"nav_dots":false,"nav_hold":true,"off_idle":false,"off_offline":true,"off_sleep":false}
     """.utf8))
-    #expect(settings == DeviceSettings(flip: true, offIdle: false, offSleep: false, offOffline: true))
+    #expect(settings == DeviceSettings(flip: true, navTabs: true, navDots: false, navHold: true,
+                                       offIdle: false, offSleep: false, offOffline: true))
 }
 
 @Test func parsesIconTable() {

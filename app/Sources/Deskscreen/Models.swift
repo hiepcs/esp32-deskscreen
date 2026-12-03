@@ -170,6 +170,9 @@ struct QuickAction: Codable, Equatable, Identifiable {
 
 struct DeviceSettings: Codable, Equatable {
     var flip: Bool
+    var navTabs: Bool
+    var navDots: Bool
+    var navHold: Bool
     var offIdle: Bool
     var offSleep: Bool
     var offOffline: Bool

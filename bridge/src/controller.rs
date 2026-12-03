@@ -529,6 +529,9 @@ mod tests {
         let mut c = controller();
         let s = DeviceSettings {
             flip: true,
+            nav_tabs: true,
+            nav_dots: false,
+            nav_hold: true,
             off_idle: true,
             off_sleep: false,
             off_offline: true,

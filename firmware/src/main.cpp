@@ -20,6 +20,7 @@ LV_FONT_DECLARE(font_title_28);
 LV_FONT_DECLARE(font_body_18);
 LV_FONT_DECLARE(font_small_14);
 LV_FONT_DECLARE(font_icons_44);
+LV_FONT_DECLARE(font_icons_24);
 LV_FONT_DECLARE(font_digits_72);
 
 namespace {
@@ -85,21 +86,51 @@ struct InjectedGesture {
 // nothing to scroll (e.g. swiping past the last page), so handlers ignore
 // presses that moved more than this.
 constexpr int kTapSlopPx = 20;
+// A flick: mostly horizontal, at least this far, within this time.
+constexpr int kFlickMinPx = 50;
+constexpr uint32_t kFlickMaxMs = 800;
+constexpr uint32_t kHoldMs = 700;
 bool touch_was_pressed = false;
 bool press_moved = false;
+bool press_held = false;
 lv_point_t press_start{};
+lv_point_t press_last{};
+uint32_t press_start_ms = 0;
+// Set by track_press, handled in loop (outside the input driver).
+int pending_page_step = 0;
+bool pending_picker = false;
+bool hold_to_pick_enabled();  // the nav_hold setting, defined with Settings
 
 void track_press(const lv_indev_data_t* data) {
+  const uint32_t now = millis();
   if (data->state != LV_INDEV_STATE_PRESSED) {
+    if (touch_was_pressed && !press_held) {
+      const int dx = press_last.x - press_start.x;
+      const int dy = press_last.y - press_start.y;
+      if (abs(dx) >= kFlickMinPx && abs(dx) > 2 * abs(dy) &&
+          now - press_start_ms <= kFlickMaxMs) {
+        // Finger moving left = content moves left = next page.
+        pending_page_step = dx < 0 ? 1 : -1;
+      }
+    }
     touch_was_pressed = false;  // keep press_moved for the CLICKED that follows
     return;
   }
   if (!touch_was_pressed) {
     press_start = data->point;
+    press_start_ms = now;
     press_moved = false;
+    press_held = false;
   } else if (abs(data->point.x - press_start.x) + abs(data->point.y - press_start.y) >
              kTapSlopPx) {
     press_moved = true;
+  }
+  press_last = data->point;
+  if (!press_moved && !press_held && hold_to_pick_enabled() &&
+      now - press_start_ms >= kHoldMs) {
+    press_held = true;
+    press_moved = true;  // the release must not also click whatever is below
+    pending_picker = true;
   }
   touch_was_pressed = true;
 }
@@ -117,39 +148,57 @@ Preferences prefs;
 // ---- Settings (persisted in NVS namespace "deskscreen") --------------------
 struct Settings {
   bool flip = false;
+  // Ways to change page besides flicking, which is always on.
+  bool nav_tabs = true;
+  bool nav_dots = true;
+  bool nav_hold = true;
   desk::BacklightRules backlight;
 } settings;
 
-enum class SettingId { flip, off_idle, off_sleep, off_offline };
+enum class SettingId {
+  flip, nav_tabs, nav_dots, nav_hold, off_idle, off_sleep, off_offline
+};
 
 struct SettingDef {
   SettingId id;
   const char* key;  // NVS key, max 15 chars
+  const char* group;  // heading shown above the first row of each group
   const char* title;
   const char* detail;
 };
 
 // Add settings here; each becomes a row on the Settings page.
-constexpr std::array<SettingDef, 4> kSettings{{
-    {SettingId::flip, "flip", "Flip screen",
+constexpr std::array<SettingDef, 7> kSettings{{
+    {SettingId::flip, "flip", "Display", "Flip screen",
      "Turn the picture upside down"},
-    {SettingId::off_idle, "off_idle", "Screen off when idle",
+    {SettingId::nav_tabs, "nav_tabs", "Changing pages", "Tab bar",
+     "Page icons along the bottom"},
+    {SettingId::nav_dots, "nav_dots", "Changing pages", "Tap page dots",
+     "When the tab bar is off"},
+    {SettingId::nav_hold, "nav_hold", "Changing pages", "Hold for page picker",
+     "Press anywhere for a moment"},
+    {SettingId::off_idle, "off_idle", "Screen off", "When idle",
      "After 10 minutes with nothing playing"},
-    {SettingId::off_sleep, "off_sleep", "Screen off with Mac display",
+    {SettingId::off_sleep, "off_sleep", "Screen off", "With Mac display",
      "When the Mac's display goes to sleep"},
-    {SettingId::off_offline, "off_offline", "Screen off when offline",
+    {SettingId::off_offline, "off_offline", "Screen off", "When offline",
      "30 seconds after losing the Mac"},
 }};
 
 bool& setting_value(SettingId id) {
   switch (id) {
     case SettingId::flip: return settings.flip;
+    case SettingId::nav_tabs: return settings.nav_tabs;
+    case SettingId::nav_dots: return settings.nav_dots;
+    case SettingId::nav_hold: return settings.nav_hold;
     case SettingId::off_idle: return settings.backlight.off_when_idle;
     case SettingId::off_sleep: return settings.backlight.off_when_display_asleep;
     case SettingId::off_offline: return settings.backlight.off_when_offline;
   }
   return settings.flip;
 }
+
+bool hold_to_pick_enabled() { return settings.nav_hold; }
 
 void load_settings() {
   for (const SettingDef& def : kSettings) {
@@ -163,6 +212,8 @@ DynamicJsonDocument doc(4096);
 std::array<uint16_t*, 2> art_pixels{};
 std::array<lv_img_dsc_t, 2> art_dsc{};
 int art_front = 0;
+uint16_t shown_art_h = kArtSize;  // height of the decoded cover
+void place_art();
 
 // ---- Widgets ---------------------------------------------------------------
 lv_obj_t* tileview = nullptr;
@@ -368,7 +419,8 @@ bool decode_art(const std::vector<uint8_t>& jpeg) {
   dsc.data = reinterpret_cast<const uint8_t*>(art_pixels[back]);
   lv_img_cache_invalidate_src(&dsc);
   lv_img_set_src(music.art, &dsc);
-  lv_obj_align(music.art, LV_ALIGN_TOP_MID, 0, 12 + (kArtSize - h) / 2);
+  shown_art_h = h;
+  place_art();
   lv_obj_clear_flag(music.art, LV_OBJ_FLAG_HIDDEN);
   art_front = back;
   return true;
@@ -445,11 +497,47 @@ void on_play(lv_event_t*) {
   set_play_icon(now_playing);
 }
 
+// Vertical positions for the two layouts: full height, or above the tab bar.
+struct MusicLayout {
+  int art_y, art_box, title_y, subtitle_y, progress_y, transport_y, volume_y;
+};
+constexpr MusicLayout kMusicFull{12, 240, 256, 298, 334, 362, 427};
+constexpr MusicLayout kMusicTabs{10, 210, 226, 266, 300, 326, 394};
+const MusicLayout* music_layout = &kMusicFull;
+
+void place_art() {
+  // The image object keeps its decoded size; zoom scales it around its centre.
+  const MusicLayout& l = *music_layout;
+  lv_img_set_zoom(music.art, uint16_t(256 * l.art_box / kArtSize));
+  lv_obj_align(music.art, LV_ALIGN_TOP_MID, 0, l.art_y + l.art_box / 2 - shown_art_h / 2);
+}
+
+void layout_music(bool tabs) {
+  music_layout = tabs ? &kMusicTabs : &kMusicFull;
+  const MusicLayout& l = *music_layout;
+  const int view_h = l.transport_y + 64;
+  lv_obj_set_size(music.playing_view, kWidth, view_h);
+  lv_obj_set_size(music.idle_view, kWidth, view_h);
+  lv_obj_set_size(music.art_placeholder, l.art_box, l.art_box);
+  lv_obj_align(music.art_placeholder, LV_ALIGN_TOP_MID, 0, l.art_y);
+  place_art();
+  lv_obj_align(music.title, LV_ALIGN_TOP_MID, 0, l.title_y);
+  lv_obj_align(music.subtitle, LV_ALIGN_TOP_MID, 0, l.subtitle_y);
+  lv_obj_set_pos(music.elapsed, 20, l.progress_y);
+  lv_obj_set_pos(music.total, kWidth - 20 - 56, l.progress_y);
+  lv_obj_align(music.bar, LV_ALIGN_TOP_MID, 0, l.progress_y + 9);
+  lv_obj_align(music.prev, LV_ALIGN_TOP_MID, -112, l.transport_y);
+  lv_obj_align(music.play, LV_ALIGN_TOP_MID, 0, l.transport_y);
+  lv_obj_align(music.next, LV_ALIGN_TOP_MID, 112, l.transport_y);
+  lv_obj_align(music.vol_down, LV_ALIGN_TOP_MID, -104, l.volume_y);
+  lv_obj_align(music.vol_up, LV_ALIGN_TOP_MID, 104, l.volume_y);
+  lv_obj_align(music.vol_icon, LV_ALIGN_TOP_MID, -30, l.volume_y + 6);
+  lv_obj_align(music.vol_label, LV_ALIGN_TOP_MID, 18, l.volume_y + 3);
+}
+
 void build_music_page(lv_obj_t* tile) {
-  // Layout (y): art 12–252, title 256, subtitle 298, progress 334,
-  // transport 362–426, volume 430–458, page dots 468.
+  // Positions are set by layout_music().
   music.playing_view = make_plain(tile);
-  lv_obj_set_size(music.playing_view, kWidth, 426);
 
   music.art_placeholder = make_plain(music.playing_view);
   lv_obj_set_size(music.art_placeholder, kArtSize, kArtSize);
@@ -513,7 +601,6 @@ void build_music_page(lv_obj_t* tile) {
   lv_obj_align(music.next, LV_ALIGN_TOP_MID, 112, 362);
 
   music.idle_view = make_plain(tile);
-  lv_obj_set_size(music.idle_view, kWidth, 426);
   lv_obj_t* idle_icon = make_label(music.idle_view, &lv_font_montserrat_48,
                                    kFaint, LV_SYMBOL_AUDIO);
   lv_obj_align(idle_icon, LV_ALIGN_CENTER, 0, -50);
@@ -716,18 +803,24 @@ void on_action(lv_event_t* event) {
   Serial.write('\n');
 }
 
+// 3×3 grid with 12 px margins and gaps, above the dots or the tab bar.
+constexpr int kGap = 12;
+constexpr int kCellW = (kWidth - 4 * kGap) / 3;  // 144
+
+void layout_actions(int bottom) {
+  const int cell_h = (bottom - 4 * kGap) / 3;      // 136 / 129
+  for (size_t i = 0; i < kMaxActions; ++i) {
+    lv_obj_set_size(action_slots[i].button, kCellW, cell_h);
+    lv_obj_set_pos(action_slots[i].button, kGap + (i % 3) * (kCellW + kGap),
+                   kGap + (i / 3) * (cell_h + kGap));
+  }
+}
+
 void build_actions_page(lv_obj_t* tile) {
-  // 3×3 grid: 12 px margins and gaps, leaving room for the page dots.
-  constexpr int kGap = 12;
-  constexpr int kCellW = (kWidth - 4 * kGap) / 3;           // 144
-  constexpr int kCellH = (kHeight - 24 - 4 * kGap) / 3;     // 136
   for (size_t i = 0; i < kMaxActions; ++i) {
     ActionSlot& slot = action_slots[i];
     slot.button = lv_btn_create(tile);
     lv_obj_remove_style_all(slot.button);
-    lv_obj_set_size(slot.button, kCellW, kCellH);
-    lv_obj_set_pos(slot.button, kGap + (i % 3) * (kCellW + kGap),
-                   kGap + (i / 3) * (kCellH + kGap));
     lv_obj_set_style_radius(slot.button, 18, 0);
     lv_obj_set_style_bg_opa(slot.button, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(slot.button, lv_color_hex(kSurface), 0);
@@ -1010,11 +1103,29 @@ void on_focus_chip(lv_event_t* event) {
   render_focus();
 }
 
+lv_obj_t* focus_chips = nullptr;
+
+void layout_focus(bool tabs) {
+  // Everything hangs off the ring: full 260 px at y 20, or 230 px at y 10.
+  const int arc = tabs ? 230 : 260;
+  const int top = tabs ? 10 : 20;
+  lv_obj_set_size(focus_ui.arc, arc, arc);
+  lv_obj_align(focus_ui.arc, LV_ALIGN_TOP_MID, 0, top);
+  lv_obj_align(focus_ui.phase, LV_ALIGN_TOP_MID, 0, top + arc * 19 / 100);
+  lv_obj_align(focus_ui.time, LV_ALIGN_TOP_MID, 0, top + arc * 35 / 100);
+  lv_obj_align(focus_ui.round, LV_ALIGN_TOP_MID, 0, top + arc * 74 / 100);
+  const int chips_y = top + arc + 14;
+  lv_obj_align(focus_chips, LV_ALIGN_TOP_MID, 0, chips_y);
+  const int controls_y = chips_y + 50;
+  lv_obj_align(focus_ui.stop, LV_ALIGN_TOP_MID, -104, controls_y + 4);
+  lv_obj_align(focus_ui.start, LV_ALIGN_TOP_MID, 0, controls_y);
+  lv_obj_align(focus_ui.skip, LV_ALIGN_TOP_MID, 104, controls_y + 4);
+  lv_obj_align(focus_ui.sessions, LV_ALIGN_TOP_MID, 0, controls_y + 80);
+}
+
 void build_focus_page(lv_obj_t* tile) {
-  // Layout (y): arc 20–280, chips 296, controls 344–408, sessions 424.
+  // Positions are set by layout_focus().
   focus_ui.arc = lv_arc_create(tile);
-  lv_obj_set_size(focus_ui.arc, 260, 260);
-  lv_obj_align(focus_ui.arc, LV_ALIGN_TOP_MID, 0, 20);
   lv_arc_set_rotation(focus_ui.arc, 270);
   lv_arc_set_bg_angles(focus_ui.arc, 0, 360);
   lv_arc_set_range(focus_ui.arc, 0, 1000);
@@ -1026,17 +1137,14 @@ void build_focus_page(lv_obj_t* tile) {
   lv_obj_set_style_arc_rounded(focus_ui.arc, true, LV_PART_INDICATOR);
 
   focus_ui.phase = make_label(tile, &font_body_18, kMuted, "Ready");
-  lv_obj_align(focus_ui.phase, LV_ALIGN_TOP_MID, 0, 70);
   focus_ui.time = make_label(tile, &font_digits_72, kInk, "25:00");
-  lv_obj_align(focus_ui.time, LV_ALIGN_TOP_MID, 0, 110);
   focus_ui.round = make_label(tile, &font_small_14, kMuted, "");
-  lv_obj_align(focus_ui.round, LV_ALIGN_TOP_MID, 0, 212);
 
   lv_obj_t* chips = make_plain(tile);
+  focus_chips = chips;
   lv_obj_set_size(chips, LV_SIZE_CONTENT, 36);
   lv_obj_set_flex_flow(chips, LV_FLEX_FLOW_ROW);
   lv_obj_set_style_pad_column(chips, 10, 0);
-  lv_obj_align(chips, LV_ALIGN_TOP_MID, 0, 294);
   for (size_t i = 0; i < kMaxFocusChoices; ++i) {
     lv_obj_t* chip = lv_btn_create(chips);
     lv_obj_remove_style_all(chip);
@@ -1056,19 +1164,15 @@ void build_focus_page(lv_obj_t* tile) {
   focus_ui.stop = make_icon_button(tile, 56, 56, LV_SYMBOL_STOP,
                                    &lv_font_montserrat_20, kSurface, kInk,
                                    LV_OPA_COVER, on_focus_stop);
-  lv_obj_align(focus_ui.stop, LV_ALIGN_TOP_MID, -104, 348);
   focus_ui.start = make_icon_button(tile, 64, 64, LV_SYMBOL_PLAY,
                                     &lv_font_montserrat_28, kInk, kBg,
                                     LV_OPA_COVER, on_focus_start, &focus_ui.start_icon);
   lv_obj_set_style_bg_color(focus_ui.start, lv_color_hex(kMuted), LV_STATE_PRESSED);
-  lv_obj_align(focus_ui.start, LV_ALIGN_TOP_MID, 0, 344);
   focus_ui.skip = make_icon_button(tile, 56, 56, LV_SYMBOL_NEXT,
                                    &lv_font_montserrat_20, kSurface, kInk,
                                    LV_OPA_COVER, on_focus_skip);
-  lv_obj_align(focus_ui.skip, LV_ALIGN_TOP_MID, 104, 348);
 
   focus_ui.sessions = make_label(tile, &font_small_14, kMuted, "");
-  lv_obj_align(focus_ui.sessions, LV_ALIGN_TOP_MID, 0, 424);
   render_focus();
 }
 
@@ -1128,8 +1232,13 @@ void refresh_settings_status(bool connected) {
                         connected ? "connected to Mac" : "Mac offline");
 }
 
+void layout_pages();
+void render_nav();
+
 void apply_settings() {
   backlight.set_rules(settings.backlight);
+  layout_pages();
+  render_nav();
   for (size_t i = 0; i < kSettings.size(); ++i) {
     lv_obj_t* toggle = setting_rows[i].toggle;
     if (setting_value(kSettings[i].id)) {
@@ -1182,6 +1291,7 @@ void apply_settings_patch(JsonObjectConst patch) {
 }
 
 lv_obj_t* open_config_row = nullptr;
+lv_obj_t* settings_list = nullptr;
 
 void on_open_config(lv_event_t*) { if (is_tap()) send_line("app.open"); }
 
@@ -1190,7 +1300,7 @@ void build_settings_page(lv_obj_t* tile) {
   lv_obj_set_pos(heading, 24, 16);
 
   lv_obj_t* list = make_plain(tile);
-  lv_obj_set_size(list, kWidth, kHeight - 72 - 24);
+  settings_list = list;
   lv_obj_set_pos(list, 0, 72);
   lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_scroll_dir(list, LV_DIR_VER);
@@ -1200,6 +1310,11 @@ void build_settings_page(lv_obj_t* tile) {
   lv_obj_set_style_pad_row(list, 8, 0);
 
   for (size_t i = 0; i < kSettings.size(); ++i) {
+    if (i == 0 || strcmp(kSettings[i].group, kSettings[i - 1].group) != 0) {
+      lv_obj_t* heading = make_label(list, &font_small_14, kMuted, kSettings[i].group);
+      lv_obj_set_style_pad_top(heading, i == 0 ? 0 : 10, 0);
+      lv_obj_set_style_pad_left(heading, 4, 0);
+    }
     lv_obj_t* row = make_plain(list);
     lv_obj_set_size(row, lv_pct(100), 76);
     lv_obj_set_style_bg_color(row, lv_color_hex(kSurface), 0);
@@ -1257,14 +1372,65 @@ void build_settings_page(lv_obj_t* tile) {
 }
 
 // ---- Shell -----------------------------------------------------------------
-void render_dots() {
-  const lv_obj_t* active = lv_tileview_get_tile_act(tileview);
-  for (size_t i = 0; i < tiles.size(); ++i) {
-    lv_obj_t* dot = lv_obj_get_child(dots, static_cast<int32_t>(i));
-    const bool current = tiles[i] == active;
+// Pages change by flicking (always), the tab bar, tapping the dots, or the
+// hold-for-picker overlay; the last three are settings.
+constexpr int kTabBarH = 44;
+constexpr int kDotsH = 24;
+// Tab icons (Material Symbols): music_note, grid_view, timer, settings.
+constexpr std::array<const char*, 4> kPageIcons{
+    "\xEE\x90\x85", "\xEE\xA6\xB0", "\xEE\x90\xA5", "\xEE\xA2\xB8"};
+constexpr std::array<const char*, 4> kPageNames{"Music", "Quick actions", "Focus",
+                                                "Settings"};
+static_assert(kPageIcons.size() == kPages.size(), "one icon per page");
+
+size_t current_page = 0;
+lv_obj_t* tab_bar = nullptr;
+std::array<lv_obj_t*, kPages.size()> tab_icons{};
+lv_obj_t* picker = nullptr;
+std::array<lv_obj_t*, kPages.size()> picker_buttons{};
+
+int content_bottom() { return settings.nav_tabs ? kHeight - kTabBarH : kHeight - kDotsH; }
+
+void layout_pages() {
+  layout_music(settings.nav_tabs);
+  layout_actions(content_bottom());
+  layout_focus(settings.nav_tabs);
+  lv_obj_set_size(settings_list, kWidth, content_bottom() - 72);
+}
+
+void render_nav() {
+  if (tab_bar == nullptr) return;
+  for (size_t i = 0; i < kPages.size(); ++i) {
+    const bool current = i == current_page;
+    lv_obj_t* dot = lv_obj_get_child(lv_obj_get_child(dots, int32_t(i)), 0);
     lv_obj_set_style_bg_color(dot, lv_color_hex(current ? kInk : kFaint), 0);
     lv_obj_set_width(dot, current ? 18 : 6);
+    lv_obj_set_style_text_color(tab_icons[i], lv_color_hex(current ? kInk : kMuted), 0);
+    lv_obj_set_style_bg_opa(lv_obj_get_parent(tab_icons[i]),
+                            current ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
   }
+  if (settings.nav_tabs) {
+    lv_obj_clear_flag(tab_bar, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(dots, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    lv_obj_add_flag(tab_bar, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(dots, LV_OBJ_FLAG_HIDDEN);
+  }
+  for (size_t i = 0; i < kPages.size(); ++i) {
+    lv_obj_t* hit = lv_obj_get_child(dots, int32_t(i));
+    if (settings.nav_dots) {
+      lv_obj_add_flag(hit, LV_OBJ_FLAG_CLICKABLE);
+    } else {
+      lv_obj_clear_flag(hit, LV_OBJ_FLAG_CLICKABLE);
+    }
+  }
+}
+
+void go_to_page(size_t index, bool animate = true) {
+  if (index >= kPages.size()) return;
+  current_page = index;
+  lv_obj_set_tile(tileview, tiles[index], animate ? LV_ANIM_ON : LV_ANIM_OFF);
+  render_nav();
 }
 
 String saved_page;
@@ -1274,12 +1440,125 @@ String saved_page;
 void on_page_changed(lv_event_t*) {
   const lv_obj_t* active = lv_tileview_get_tile_act(tileview);
   for (size_t i = 0; i < tiles.size(); ++i) {
-    if (tiles[i] == active && saved_page != kPages[i].id) {
+    if (tiles[i] != active) continue;
+    current_page = i;
+    if (saved_page != kPages[i].id) {
       saved_page = kPages[i].id;
       prefs.putString("page", saved_page);
     }
   }
-  render_dots();
+  render_nav();
+}
+
+void on_nav_target(lv_event_t* event) {
+  if (!is_tap()) return;
+  go_to_page(reinterpret_cast<uintptr_t>(lv_event_get_user_data(event)));
+}
+
+void close_picker() { lv_obj_add_flag(picker, LV_OBJ_FLAG_HIDDEN); }
+
+void open_picker() {
+  for (size_t i = 0; i < kPages.size(); ++i) {
+    lv_obj_set_style_outline_width(picker_buttons[i], i == current_page ? 3 : 0, 0);
+  }
+  lv_obj_clear_flag(picker, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_move_foreground(picker);
+}
+
+void on_picker_target(lv_event_t* event) {
+  if (!is_tap()) return;
+  close_picker();
+  go_to_page(reinterpret_cast<uintptr_t>(lv_event_get_user_data(event)));
+}
+
+void on_picker_backdrop(lv_event_t*) {
+  if (is_tap()) close_picker();
+}
+
+void build_nav() {
+  // Tab bar.
+  tab_bar = make_plain(lv_layer_top());
+  lv_obj_set_size(tab_bar, kWidth, kTabBarH);
+  lv_obj_align(tab_bar, LV_ALIGN_BOTTOM_MID, 0, 0);
+  lv_obj_set_style_bg_color(tab_bar, lv_color_hex(kBg), 0);
+  lv_obj_set_style_bg_opa(tab_bar, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_side(tab_bar, LV_BORDER_SIDE_TOP, 0);
+  lv_obj_set_style_border_width(tab_bar, 1, 0);
+  lv_obj_set_style_border_color(tab_bar, lv_color_hex(kFaint), 0);
+  const int tab_w = kWidth / int(kPages.size());
+  for (size_t i = 0; i < kPages.size(); ++i) {
+    lv_obj_t* tab = make_plain(tab_bar);
+    lv_obj_set_size(tab, tab_w, kTabBarH);
+    lv_obj_set_pos(tab, int(i) * tab_w, 0);
+    lv_obj_add_flag(tab, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(tab, on_nav_target, LV_EVENT_CLICKED,
+                        reinterpret_cast<void*>(static_cast<uintptr_t>(i)));
+    lv_obj_set_style_bg_color(tab, lv_color_hex(kSurface), 0);
+    tab_icons[i] = make_label(tab, &font_icons_24, kMuted, kPageIcons[i]);
+    lv_obj_center(tab_icons[i]);
+  }
+
+  // Page dots, each inside a larger tap target.
+  dots = make_plain(lv_layer_top());
+  lv_obj_set_size(dots, LV_SIZE_CONTENT, kDotsH);
+  lv_obj_set_flex_flow(dots, LV_FLEX_FLOW_ROW);
+  lv_obj_align(dots, LV_ALIGN_BOTTOM_MID, 0, 0);
+  for (size_t i = 0; i < kPages.size(); ++i) {
+    lv_obj_t* hit = make_plain(dots);
+    lv_obj_set_size(hit, 44, kDotsH);
+    lv_obj_add_event_cb(hit, on_nav_target, LV_EVENT_CLICKED,
+                        reinterpret_cast<void*>(static_cast<uintptr_t>(i)));
+    lv_obj_t* dot = make_plain(hit);
+    lv_obj_set_size(dot, 6, 6);
+    lv_obj_set_style_radius(dot, 3, 0);
+    lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+    lv_obj_center(dot);
+    lv_obj_clear_flag(dot, LV_OBJ_FLAG_CLICKABLE);
+  }
+
+  // Hold-for-picker overlay: 2×2 big page buttons.
+  picker = make_plain(lv_layer_top());
+  lv_obj_set_size(picker, kWidth, kHeight);
+  lv_obj_set_style_bg_color(picker, lv_color_hex(kBg), 0);
+  lv_obj_set_style_bg_opa(picker, LV_OPA_90, 0);
+  lv_obj_add_flag(picker, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(picker, on_picker_backdrop, LV_EVENT_CLICKED, nullptr);
+  lv_obj_t* heading = make_label(picker, &font_body_18, kMuted, "Go to");
+  lv_obj_align(heading, LV_ALIGN_TOP_MID, 0, 24);
+  for (size_t i = 0; i < kPages.size(); ++i) {
+    lv_obj_t* button = make_plain(picker);
+    picker_buttons[i] = button;
+    lv_obj_set_size(button, 200, 170);
+    lv_obj_set_pos(button, 30 + int(i % 2) * 220, 66 + int(i / 2) * 190);
+    lv_obj_set_style_radius(button, 18, 0);
+    lv_obj_set_style_bg_color(button, lv_color_hex(kSurface), 0);
+    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(button, lv_color_hex(kFaint), LV_STATE_PRESSED);
+    lv_obj_set_style_outline_color(button, lv_color_hex(kInk), 0);
+    lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(button, on_picker_target, LV_EVENT_CLICKED,
+                        reinterpret_cast<void*>(static_cast<uintptr_t>(i)));
+    lv_obj_t* icon = make_label(button, &font_icons_44, kInk, kPageIcons[i]);
+    lv_obj_align(icon, LV_ALIGN_CENTER, 0, -18);
+    lv_obj_t* name = make_label(button, &font_body_18, kInk, kPageNames[i]);
+    lv_obj_align(name, LV_ALIGN_CENTER, 0, 36);
+  }
+  lv_obj_add_flag(picker, LV_OBJ_FLAG_HIDDEN);
+}
+
+void handle_navigation() {
+  if (pending_picker) {
+    pending_picker = false;
+    open_picker();
+  }
+  if (pending_page_step != 0) {
+    const int step = pending_page_step;
+    pending_page_step = 0;
+    // No paging behind an open picker or alert.
+    if (!lv_obj_has_flag(picker, LV_OBJ_FLAG_HIDDEN)) return;
+    const int target = int(current_page) + step;
+    if (target >= 0 && target < int(kPages.size())) go_to_page(size_t(target));
+  }
 }
 
 void build_shell() {
@@ -1298,18 +1577,10 @@ void build_shell() {
     kPages[i].build(tiles[i]);
   }
   lv_obj_add_event_cb(tileview, on_page_changed, LV_EVENT_VALUE_CHANGED, nullptr);
-
-  dots = make_plain(lv_layer_top());
-  lv_obj_set_size(dots, LV_SIZE_CONTENT, 6);
-  lv_obj_set_flex_flow(dots, LV_FLEX_FLOW_ROW);
-  lv_obj_set_style_pad_column(dots, 6, 0);
-  lv_obj_align(dots, LV_ALIGN_BOTTOM_MID, 0, -6);
-  for (size_t i = 0; i < kPages.size(); ++i) {
-    lv_obj_t* dot = make_plain(dots);
-    lv_obj_set_size(dot, 6, 6);
-    lv_obj_set_style_radius(dot, 3, 0);
-    lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-  }
+  // Pages move by flick detection (track_press), not by dragging, which
+  // needed half a screen of travel to stick.
+  lv_obj_clear_flag(tileview, LV_OBJ_FLAG_SCROLLABLE);
+  build_nav();
 
   offline_badge = make_plain(lv_layer_top());
   lv_obj_set_size(offline_badge, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
@@ -1326,11 +1597,9 @@ void build_shell() {
   // Tiles have no size until layout runs; scrolling to one before that is a no-op.
   lv_obj_update_layout(tileview);
   for (size_t i = 0; i < kPages.size(); ++i) {
-    if (saved_page == kPages[i].id) {
-      lv_obj_set_tile(tileview, tiles[i], LV_ANIM_OFF);
-    }
+    if (saved_page == kPages[i].id) go_to_page(i, false);
   }
-  render_dots();
+  render_nav();
 }
 
 void apply_connection(bool connected) {
@@ -1419,7 +1688,7 @@ void handle_line(std::string& line) {
     injected.from.x = injected.to.x = doc["x"] | 0;
     injected.from.y = injected.to.y = doc["y"] | 0;
     injected.start_ms = millis();
-    injected.duration_ms = 120;
+    injected.duration_ms = doc["ms"] | 120u;
   } else if (strcmp(type, "debug.swipe") == 0) {
     injected.from.x = doc["x1"] | 0;
     injected.from.y = doc["y1"] | 0;
@@ -1560,6 +1829,7 @@ void loop() {
     last_progress_ms = now;
   }
   tick_action_flashes(now);
+  handle_navigation();
   if (alert_until_ms != 0 && static_cast<int32_t>(alert_until_ms - now) <= 0) {
     hide_alert();
   }

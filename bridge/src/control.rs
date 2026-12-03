@@ -12,14 +12,28 @@ pub const SCREEN: u32 = 480;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     Snapshot(PathBuf),
-    Tap { x: u16, y: u16 },
-    Swipe { x1: u16, y1: u16, x2: u16, y2: u16 },
+    Tap {
+        x: u16,
+        y: u16,
+    },
+    /// A 1 s press.
+    Hold {
+        x: u16,
+        y: u16,
+    },
+    Swipe {
+        x1: u16,
+        y1: u16,
+        x2: u16,
+        y2: u16,
+    },
 }
 
 pub fn encode(request: &Request) -> String {
     match request {
         Request::Snapshot(path) => format!("snap {}", path.display()),
         Request::Tap { x, y } => format!("tap {x} {y}"),
+        Request::Hold { x, y } => format!("hold {x} {y}"),
         Request::Swipe { x1, y1, x2, y2 } => format!("swipe {x1} {y1} {x2} {y2}"),
     }
 }
@@ -36,6 +50,7 @@ pub fn parse(text: &str) -> Option<Request> {
         .collect::<Option<_>>()?;
     match (kind, numbers.as_slice()) {
         ("tap", &[x, y]) => Some(Request::Tap { x, y }),
+        ("hold", &[x, y]) => Some(Request::Hold { x, y }),
         ("swipe", &[x1, y1, x2, y2]) => Some(Request::Swipe { x1, y1, x2, y2 }),
         _ => None,
     }
@@ -116,6 +131,7 @@ mod tests {
         for request in [
             Request::Snapshot("/tmp/a b.png".into()),
             Request::Tap { x: 240, y: 394 },
+            Request::Hold { x: 240, y: 240 },
             Request::Swipe {
                 x1: 400,
                 y1: 240,

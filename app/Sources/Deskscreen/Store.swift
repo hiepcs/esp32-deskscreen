@@ -74,6 +74,9 @@ final class Store: ObservableObject {
         guard var current = settings else { return }
         switch key {
         case "flip": current.flip = value
+        case "nav_tabs": current.navTabs = value
+        case "nav_dots": current.navDots = value
+        case "nav_hold": current.navHold = value
         case "off_idle": current.offIdle = value
         case "off_sleep": current.offSleep = value
         case "off_offline": current.offOffline = value

@@ -36,6 +36,7 @@ USAGE:
   deskscreen-bridge uninstall   stop and remove the login service
   deskscreen-bridge snapshot OUT.png   save what the panel shows (needs a running bridge)
   deskscreen-bridge tap X Y            simulate a touch (needs a running bridge)
+  deskscreen-bridge hold X Y           simulate a 1 s press (needs a running bridge)
   deskscreen-bridge swipe X1 Y1 X2 Y2  simulate a drag (needs a running bridge)
 ";
 
@@ -89,7 +90,7 @@ fn main() -> ExitCode {
             Some(out) => snapshot(PathBuf::from(out)),
             None => return usage(),
         },
-        Some("tap" | "swipe") => match control::parse(&args.join(" ")) {
+        Some("tap" | "hold" | "swipe") => match control::parse(&args.join(" ")) {
             Some(request) => install::Paths::current()
                 .and_then(|paths| control::submit(&paths.support_dir, &request)),
             None => return usage(),
@@ -534,7 +535,19 @@ fn event_loop(
                     snapshot = Some(control::Snapshot::new(out));
                     send(&mut link, &[HostMessage::DebugSnap]);
                 }
-                Some(Request::Tap { x, y }) => send(&mut link, &[HostMessage::DebugTap { x, y }]),
+                Some(Request::Tap { x, y }) => {
+                    send(&mut link, &[HostMessage::DebugTap { x, y, ms: None }]);
+                }
+                Some(Request::Hold { x, y }) => {
+                    send(
+                        &mut link,
+                        &[HostMessage::DebugTap {
+                            x,
+                            y,
+                            ms: Some(1000),
+                        }],
+                    );
+                }
                 Some(Request::Swipe { x1, y1, x2, y2 }) => {
                     send(&mut link, &[HostMessage::DebugSwipe { x1, y1, x2, y2 }]);
                 }
