@@ -1,6 +1,6 @@
 # deskscreen
 
-A desk display for the Mac, on a Guition ESP32-S3-4848S040 (4", 480×480, touch).
+A desk display for the Mac (Windows is coming), on a Guition ESP32-S3-4848S040 (4", 480×480, touch).
 The screen is a set of pages you swipe between, in this order (change it in
 `kPages` in `firmware/src/main.cpp`):
 
@@ -24,17 +24,18 @@ The screen is a set of pages you swipe between, in this order (change it in
   conditions turn the screen off, and open the config app on the Mac. Saved on
   the board.
 
-**Deskscreen.app** (in `~/Applications`) configures it all: the button grid
-(icons, labels, colours, what they run, drag to reorder; **+** → *App…* picks
-an app from /Applications), timer lengths, the screen settings, and the
-bridge's status. Changes reach the screen immediately.
+**Deskscreen** (one app, in the menu bar as a 3×3 grid of dots) feeds the
+screen and configures it all: the button grid (icons, labels, colours, what
+they run, order; **+** adds a button), timer lengths, the screen settings and
+its status. Changes reach the screen immediately. Closing the window keeps it
+running in the menu bar; quit it from there. It starts at login.
 
 ```
 firmware/   ESP32 firmware (PlatformIO, LVGL 8.4): page shell and pages
-bridge/     deskscreen-bridge, the Mac side (Rust): Now Playing, actions, config, socket API
-app/        Deskscreen.app (SwiftUI, built without Xcode): configuration UI
-assets/     Material Symbols icon subset shared by all three
-protocol/   newline-JSON serial protocol + socket API + shared fixtures
+desktop/    Deskscreen, the computer side (Rust + Slint UI): Now Playing, actions,
+            config, window and tray; platform code in src/platform/{macos,windows}
+assets/     Material Symbols icon subset and key names shared by both
+protocol/   newline-JSON serial protocol + shared fixtures
 docs/       hardware notes and qualification records
 ```
 
@@ -52,38 +53,37 @@ scripts/setup.sh
 
 1. **Checks the tools** (`scripts/check.sh`) and tells you how to install any
    that are missing: Homebrew, `media-control` (`brew install media-control`),
-   Xcode Command Line Tools, Rust, PlatformIO, Python 3, and optionally Pillow
-   for the app icon.
+   Xcode Command Line Tools, Rust, PlatformIO and Python 3.
 2. **Flashes the screen** (`scripts/flash.sh`): finds its USB port by itself and
-   pauses the bridge while flashing (the bridge keeps the port open). About a
+   pauses Deskscreen while flashing (it keeps the port open). About a
    minute; skipped if no screen is plugged in.
-3. **Installs the Mac side** (`scripts/install.sh`): builds, signs and installs
-   `deskscreen-bridge` as a login service, and **Deskscreen.app** into
-   `~/Applications`.
+3. **Installs Deskscreen** (`scripts/install.sh`): builds and signs
+   **Deskscreen.app**, puts it in `~/Applications`, starts it and makes it
+   start at login (switch that off on its Status page).
 
-Then open **Deskscreen** (Spotlight or `~/Applications`) to set up your buttons.
-For hotkey buttons, grant Accessibility once: Deskscreen → Status →
-*Grant Accessibility…*, then switch on **deskscreen-bridge** in System Settings →
-Privacy & Security → Accessibility. The bridge is signed with a local
-certificate (made once by `scripts/signing.sh setup`), so the permission
-survives updates.
+Then click the dots in the menu bar (or open Deskscreen from Spotlight) to set
+up your buttons. For hotkey buttons and call-app mute, grant Accessibility
+once: Deskscreen → Status → *Grant Accessibility…*, then switch on
+**Deskscreen** in System Settings → Privacy & Security → Accessibility. The
+app is signed with a local certificate (made once by `scripts/signing.sh
+setup`), so the permission survives updates.
 
 ### Updating
 
 ```sh
 git pull
 scripts/flash.sh      # only if firmware/ changed
-scripts/install.sh    # bridge + app (a running Deskscreen.app is restarted)
+scripts/install.sh    # rebuilds and restarts Deskscreen
 ```
 
 ### Uninstalling
 
 ```sh
-scripts/uninstall.sh          # bridge + app; keeps your configuration
+scripts/uninstall.sh          # the app and its login item; keeps your configuration
 scripts/uninstall.sh --all    # also config, images, stats and logs
 ```
 
-Logs: `~/Library/Logs/deskscreen/bridge.log`. Configuration:
+Logs: `~/Library/Logs/deskscreen/deskscreen.log`. Configuration:
 `~/Library/Application Support/deskscreen/config.toml`.
 
 ## Behaviour
@@ -108,14 +108,16 @@ Logs: `~/Library/Logs/deskscreen/bridge.log`. Configuration:
 session counts are in `stats.json` and custom button images in `images/` next to it.
 
 ```sh
-cargo test                      # bridge: protocol, session, controller, config, socket, art…
-(cd app && swift test)          # app: models match the bridge's JSON
-app/.build/release/Deskscreen --snapshot /tmp/shots   # render the app's sections to PNGs
+cargo test                          # desktop: protocol, session, controller, config, art, UI helpers…
+cargo check --target x86_64-pc-windows-msvc --all-targets   # the Windows build still compiles
+cargo run -p deskscreen             # the app from source (quit the installed one first)
+cargo run -p deskscreen -- ui-snapshot /tmp/shots   # render each page of the window to PNGs
 cd firmware && pio test -e native   # device logic: backlight, art assembly, base64, time
-deskscreen-bridge snapshot out.png  # what the panel shows right now (bridge running)
-deskscreen-bridge tap 240 394       # simulate a touch (this one is play/pause)
-deskscreen-bridge swipe 400 200 60 200   # simulate a drag (a flick: next page)
-deskscreen-bridge hold 240 240      # simulate a 1 s press (opens the page picker)
+D=~/Applications/Deskscreen.app/Contents/MacOS/Deskscreen
+$D snapshot out.png                 # what the panel shows right now (Deskscreen running)
+$D tap 240 394                      # simulate a touch (this one is play/pause)
+$D swipe 400 200 60 200             # simulate a drag (a flick: next page)
+$D hold 240 240                     # simulate a 1 s press (opens the page picker)
 ```
 
 To add a page: write a `build_<page>(lv_obj_t* tile)` in `firmware/src/main.cpp`,

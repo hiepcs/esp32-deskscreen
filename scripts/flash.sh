@@ -2,10 +2,10 @@
 # Flashes the firmware to the screen over USB.
 #   scripts/flash.sh            find the screen's port automatically
 #   scripts/flash.sh /dev/cu.usbserial-XXXX
-# The bridge keeps the serial port open, so it's paused while flashing.
+# Deskscreen keeps the serial port open, so it's paused while flashing.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-LABEL=dev.buihie.deskscreen.bridge
+LABEL=dev.buihie.deskscreen
 AGENT="$HOME/Library/LaunchAgents/$LABEL.plist"
 
 port="${1:-}"
@@ -21,12 +21,20 @@ if [ -z "$port" ]; then
 fi
 echo "Flashing the screen on $port"
 
-paused=false
+paused=""
 if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
   launchctl bootout "gui/$(id -u)" "$AGENT" 2>/dev/null || true
-  paused=true
+  paused=agent
+elif pgrep -x Deskscreen >/dev/null; then
+  pkill -x Deskscreen; sleep 1
+  paused=app
 fi
-resume() { if $paused; then launchctl bootstrap "gui/$(id -u)" "$AGENT" 2>/dev/null || true; echo "bridge restarted"; fi; }
+resume() {
+  case "$paused" in
+    agent) launchctl bootstrap "gui/$(id -u)" "$AGENT" 2>/dev/null || true; echo "Deskscreen restarted" ;;
+    app) open -g -a Deskscreen --args --background; echo "Deskscreen restarted" ;;
+  esac
+}
 trap resume EXIT
 
 (cd firmware && pio run -e deskscreen -t upload --upload-port "$port")

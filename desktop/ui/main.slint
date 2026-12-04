@@ -1,0 +1,553 @@
+// Deskscreen's configuration window (Mac and Windows). All state lives in
+// Rust (src/gui.rs); this file only lays it out and forwards edits.
+
+import { Button, LineEdit, ComboBox, Switch, SpinBox, ScrollView, CheckBox, VerticalBox, HorizontalBox, GroupBox, StandardButton } from "std-widgets.slint";
+import "../../assets/icons/MaterialSymbolsSubset.ttf";
+
+export struct Tile {
+    label: string,
+    glyph: string,
+    image: image,
+    has-image: bool,
+    live: bool,
+    color: color,
+    badge: string,
+    back: bool,
+    add: bool,
+    empty: bool,
+    selected: bool,
+}
+
+export struct IconChoice { name: string, glyph: string }
+
+export struct StepRow {
+    kind: int,          // 0 built-in, 1 shortcut, 2 open, 3 shell, 4 hotkey, 5 wait
+    builtin: int,
+    text: string,       // shortcut name / open target / command
+    keys-display: string,
+    app-name: string,
+    ms: int,
+}
+
+export struct Editor {
+    valid: bool,
+    label: string,
+    icon-name: string,
+    glyph: string,
+    image: image,
+    has-image: bool,
+    is-app-icon: bool,
+    color: int,
+    kind: int,          // 0 built-in, 1 shortcut, 2 open, 3 shell, 4 hotkey, 5 multi, 6 folder, 7 none
+    builtin: int,
+    text: string,
+    keys-display: string,
+    app-name: string,
+    app-image: image,
+    has-app-image: bool,
+    can-app-icon: bool,
+    folder-count: int,
+    live-on: bool,
+    live-command: string,
+    live-every: int,
+    is-mic: bool,
+    mute: int,          // 0 system, 1 Slack, 2 Zoom, 3 Teams, 4 Chime, 5 custom
+    mute-keys-display: string,
+    mute-app-name: string,
+    steps: [StepRow],
+    can-move-back: bool,
+    can-move-forward: bool,
+}
+
+export global Palette {
+    out property <[color]> swatches: [#2C2F34, #1F4E8C, #13615F, #2A6B34, #7A6212, #8A4A14, #8C2A2A, #553A8C, #84305E];
+    out property <[string]> swatch-names: ["gray", "blue", "teal", "green", "yellow", "orange", "red", "purple", "pink"];
+}
+
+component Glyph inherits Text {
+    font-family: "Material Symbols Rounded";
+    color: white;
+}
+
+component TileView inherits Rectangle {
+    in property <Tile> tile;
+    callback clicked;
+    callback double-clicked;
+    width: 104px;
+    height: 98px;
+    border-radius: 16px;
+    background: tile.add || tile.empty ? transparent : tile.back ? #2C2F34aa : tile.color;
+    border-width: tile.selected ? 3px : tile.add ? 1.5px : 0px;
+    border-color: tile.selected ? #4C8DFF : #888;
+    if !tile.empty && !tile.add: VerticalLayout {
+        alignment: center;
+        spacing: 6px;
+        padding: 6px;
+        if tile.live: Text { text: "123"; font-size: 24px; font-weight: 600; color: #ffffffcc; horizontal-alignment: center; }
+        if !tile.live && tile.has-image: HorizontalLayout { alignment: center; Image { source: tile.image; width: 44px; height: 44px; } }
+        if !tile.live && !tile.has-image: Glyph { text: tile.glyph; font-size: 32px; horizontal-alignment: center; }
+        Text { text: tile.label; font-size: 11px; font-weight: 600; color: white; horizontal-alignment: center; overflow: elide; }
+    }
+    if tile.add: Text { text: "+"; font-size: 30px; color: #999; horizontal-alignment: center; vertical-alignment: center; }
+    if tile.badge != "": Rectangle {
+        x: parent.width - self.width - 6px;
+        y: 6px;
+        width: max(18px, badge-text.preferred-width + 10px);
+        height: 16px;
+        border-radius: 8px;
+        background: #ffffff40;
+        badge-text := Text { text: tile.badge; font-size: 10px; color: white; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    TouchArea {
+        enabled: !tile.empty;
+        clicked => { root.clicked(); }
+        double-clicked => { root.double-clicked(); }
+    }
+}
+
+// Captures one key press while visible ("Press keys…"); Esc alone cancels.
+component KeyRecorder inherits HorizontalLayout {
+    in property <string> display;
+    in-out property <bool> recording;
+    callback record(string, bool, bool, bool, bool);
+    spacing: 8px;
+    Text { text: display == "" ? "None" : display; vertical-alignment: center; color: display == "" ? #888 : #ddd; }
+    Button {
+        text: recording ? "Press keys… (Esc cancels)" : "Record";
+        clicked => { recording = !recording; if (recording) { scope.focus(); } }
+    }
+    scope := FocusScope {
+        width: 0px;
+        enabled: recording;
+        key-pressed(event) => {
+            if (event.text == Key.Escape && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta && !event.modifiers.shift) {
+                recording = false;
+                return accept;
+            }
+            if (event.text == "" || event.text == Key.Shift || event.text == Key.Control || event.text == Key.Alt || event.text == Key.Meta || event.text == Key.ShiftR || event.text == Key.ControlR || event.text == Key.AltGr) {
+                return accept;
+            }
+            root.record(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
+            recording = false;
+            accept
+        }
+    }
+}
+
+component Row inherits HorizontalLayout {
+    in property <string> title;
+    spacing: 10px;
+    Text { text: title; vertical-alignment: center; width: 112px; color: #ccc; }
+    @children
+}
+
+component Caption inherits Text {
+    font-size: 11px;
+    color: #999;
+    wrap: word-wrap;
+}
+
+component Section inherits VerticalLayout {
+    in property <string> title;
+    spacing: 8px;
+    padding-top: 6px;
+    Text { text: title; font-weight: 700; font-size: 13px; color: #eee; }
+    Rectangle {
+        border-radius: 8px;
+        background: #ffffff0d;
+        VerticalLayout { padding: 12px; spacing: 10px; @children }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Deskscreen";
+    icon: @image-url("../assets/AppIcon.png");
+    preferred-width: 980px;
+    preferred-height: 680px;
+    min-width: 860px;
+    min-height: 560px;
+    background: #1e1e1e;
+    default-font-size: 13px;
+
+    in property <bool> is-mac: true;
+    in property <string> message;                // error banner
+    in property <int> page: 0;                   // 0 actions, 1 focus, 2 screen, 3 status
+    callback set-page(int);
+
+    // ---- Quick actions
+    in property <[Tile]> tiles;
+    in property <[string]> breadcrumb;           // folder names, top first
+    in property <Editor> editor;
+    in property <[string]> builtin-titles;
+    in property <[string]> step-builtin-titles;
+    in property <[string]> kind-titles;
+    in property <[string]> mute-titles;
+    in property <[IconChoice]> icon-choices;
+    in-out property <bool> icon-picker-open;
+    callback tile-clicked(int);
+    callback tile-double-clicked(int);
+    callback go-to-depth(int);
+    callback add-button(string);                 // "app", "folder", "other"
+    callback edit-string(string, string);
+    callback edit-int(string, int);
+    callback edit-bool(string, bool);
+    callback choose-app(string);                 // "target", "hotkey-app", "mute-app"
+    callback record-key(string, string, bool, bool, bool, bool);
+    callback search-icons(string);
+    callback choose-glyph(string);
+    callback use-app-icon();
+    callback choose-image();
+    callback use-emoji(string);
+    callback move-button(int);
+    callback remove-button();
+    callback step-string(int, string, string);
+    callback step-int(int, string, int);
+    callback step-add(int);
+    callback step-remove(int);
+    callback step-move(int, int);
+    callback step-choose-app(int, string);
+    callback step-record-key(int, string, bool, bool, bool, bool);
+
+    // ---- Focus timer
+    in property <int> focus-minutes;
+    in property <string> focus-choices;
+    in property <int> short-break;
+    in property <int> long-break;
+    in property <int> rounds;
+    in property <int> sessions-today;
+    in property <[string]> shortcut-names;       // "None" first
+    in property <int> on-start-index;
+    in property <int> on-end-index;
+    callback focus-int(string, int);
+    callback focus-string(string, string);
+    callback refresh-shortcuts();
+
+    // ---- Screen
+    in property <bool> screen-connected;
+    in property <bool> flip;
+    in property <bool> nav-tabs;
+    in property <bool> nav-dots;
+    in property <bool> nav-hold;
+    in property <bool> off-idle;
+    in property <bool> off-sleep;
+    in property <bool> off-offline;
+    callback set-setting(string, bool);
+
+    // ---- Status
+    in property <string> version;
+    in property <string> port;
+    in property <string> firmware;
+    in property <bool> accessibility;
+    in property <string> config-path;
+    in property <string> config-error;
+    callback grant-accessibility();
+    in property <bool> start-at-login;
+    callback set-start-at-login(bool);
+    callback open-log();
+    callback show-config();
+
+    HorizontalLayout {
+        // Sidebar
+        Rectangle {
+            width: 190px;
+            background: #252526;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 4px;
+                for item[i] in ["Quick actions", "Focus timer", "Screen", "Status"]: Rectangle {
+                    height: 32px;
+                    border-radius: 6px;
+                    background: page == i ? #ffffff1f : transparent;
+                    Text { x: 10px; text: item; vertical-alignment: center; color: page == i ? white : #bbb; }
+                    TouchArea { clicked => { root.set-page(i); } }
+                }
+                Rectangle {}
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle { width: 8px; height: 8px; y: 5px; border-radius: 4px; background: screen-connected ? #3BB38A : #E5A04D; }
+                    Text { text: screen-connected ? "Screen connected" : "Screen not connected"; font-size: 12px; color: #aaa; }
+                }
+            }
+        }
+
+        VerticalLayout {
+            if message != "": Rectangle {
+                height: 34px;
+                background: #5a4a1a;
+                Text { x: 12px; text: "⚠ " + message; vertical-alignment: center; color: #ffe9a8; }
+            }
+
+            // ---------------- Quick actions
+            if page == 0: HorizontalLayout {
+                VerticalLayout {
+                    width: 420px;
+                    padding: 18px;
+                    spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: "Top"; color: breadcrumb.length > 0 ? #4C8DFF : #888;
+                            TouchArea { clicked => { root.go-to-depth(0); } } }
+                        for name[d] in breadcrumb: HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: "›"; color: #888; }
+                            Text { text: name; color: d + 1 < breadcrumb.length ? #4C8DFF : #ddd;
+                                TouchArea { clicked => { root.go-to-depth(d + 1); } } }
+                        }
+                        Rectangle {}
+                    }
+                    Rectangle {
+                        background: #101214;
+                        border-radius: 22px;
+                        height: 3 * 98px + 2 * 10px + 20px;
+                        width: 3 * 104px + 2 * 10px + 20px;
+                        for tile[i] in tiles: TileView {
+                            x: 10px + mod(i, 3) * 114px;
+                            y: 10px + floor(i / 3) * 108px;
+                            tile: tile;
+                            clicked => { root.tile-clicked(i); }
+                            double-clicked => { root.tile-double-clicked(i); }
+                        }
+                    }
+                    Caption { text: breadcrumb.length == 0
+                        ? "Click a button to edit it; the + slot adds one. Double-click a folder to open it. Changes go to the screen right away."
+                        : "Inside a folder the first slot on the screen is Back (hold it for the top grid)."; }
+                    Rectangle {}
+                }
+                Rectangle { width: 1px; background: #333; }
+                ScrollView {
+                    if !editor.valid: VerticalLayout {
+                        padding: 30px;
+                        Text { text: "Pick a button, or click + to add one."; color: #888; horizontal-alignment: center; }
+                    }
+                    if editor.valid: VerticalLayout {
+                        padding: 18px;
+                        spacing: 10px;
+                        Section {
+                            title: "Button";
+                            Row { title: "Label";
+                                LineEdit { text: editor.label; edited(t) => { root.edit-string("label", t); } } }
+                            Row { title: "Icon";
+                                if editor.has-image: Image { source: editor.image; width: 26px; height: 26px; }
+                                if !editor.has-image: Glyph { text: editor.glyph; font-size: 22px; vertical-alignment: center; }
+                                Text { text: editor.is-app-icon ? "App icon" : editor.icon-name; color: #999; vertical-alignment: center; }
+                                Button { text: "Change…"; clicked => { root.icon-picker-open = true; } }
+                                Rectangle {}
+                            }
+                            Row { title: "Color"; spacing: 6px;
+                                for c[ci] in Palette.swatches: Rectangle {
+                                    width: 19px; height: 19px; border-radius: 9.5px; background: c;
+                                    border-width: editor.color == ci ? 2.5px : 0px; border-color: white;
+                                    TouchArea { clicked => { root.edit-int("color", ci); } }
+                                }
+                                Rectangle {}
+                            }
+                        }
+                        Section {
+                            title: "When pressed";
+                            Row { title: "Type";
+                                ComboBox { model: kind-titles; current-index: editor.kind;
+                                    selected(v) => { root.edit-int("kind", self.current-index); } } }
+                            if editor.kind == 0: Row { title: "Action";
+                                ComboBox { model: builtin-titles; current-index: editor.builtin;
+                                    selected(v) => { root.edit-int("builtin", self.current-index); } } }
+                            if editor.kind == 0 && editor.is-mic: Row { title: "What to mute";
+                                ComboBox { model: mute-titles; current-index: editor.mute;
+                                    selected(v) => { root.edit-int("mute", self.current-index); } } }
+                            if editor.kind == 0 && editor.is-mic && editor.mute == 5: Row { title: "Mute shortcut";
+                                KeyRecorder { display: editor.mute-keys-display;
+                                    record(t, c, a, s, m) => { root.record-key("mute-keys", t, c, a, s, m); } } }
+                            if editor.kind == 0 && editor.is-mic && editor.mute == 5: Row { title: "In app";
+                                Text { text: editor.mute-app-name == "" ? "None chosen" : editor.mute-app-name; vertical-alignment: center; }
+                                Button { text: "Choose App…"; clicked => { root.choose-app("mute-app"); } }
+                                Rectangle {} }
+                            if editor.kind == 0 && editor.is-mic && editor.mute != 0: Caption {
+                                text: "Sends the app's mute shortcut (or clicks its own mute control when it has one) and returns to what you were using. The button turns red while the app says you're muted."; }
+                            if editor.kind == 1: Row { title: "Shortcut name";
+                                LineEdit { text: editor.text; edited(t) => { root.edit-string("text", t); } } }
+                            if editor.kind == 2: Row { title: "App";
+                                if editor.has-app-image: Image { source: editor.app-image; width: 22px; height: 22px; }
+                                Text { text: editor.app-name; vertical-alignment: center; }
+                                Button { text: "Choose App…"; clicked => { root.choose-app("target"); } }
+                                Rectangle {} }
+                            if editor.kind == 2: Row { title: "Or name / path / URL";
+                                LineEdit { text: editor.text; edited(t) => { root.edit-string("text", t); } } }
+                            if editor.kind == 3: Row { title: "Command";
+                                LineEdit { text: editor.text; edited(t) => { root.edit-string("text", t); } } }
+                            if editor.kind == 3: Caption { text: is-mac ? "Runs with /bin/zsh -lc. ✓ on exit code 0, ✗ otherwise." : "Runs with PowerShell. ✓ on exit code 0, ✗ otherwise."; }
+                            if editor.kind == 4: Row { title: "Shortcut";
+                                KeyRecorder { display: editor.keys-display;
+                                    record(t, c, a, s, m) => { root.record-key("keys", t, c, a, s, m); } } }
+                            if editor.kind == 4: Row { title: "Send to";
+                                Text { text: editor.app-name == "" ? "The frontmost app" : editor.app-name; vertical-alignment: center; color: #bbb; }
+                                Button { text: "Choose App…"; clicked => { root.choose-app("hotkey-app"); } }
+                                if editor.app-name != "": Button { text: "Clear"; clicked => { root.edit-string("hotkey-app", ""); } }
+                                Rectangle {} }
+                            if editor.kind == 5: VerticalLayout {
+                                spacing: 8px;
+                                for step[si] in editor.steps: Rectangle {
+                                    border-radius: 6px; background: #ffffff08;
+                                    VerticalLayout { padding: 8px; spacing: 6px;
+                                        HorizontalLayout { spacing: 6px;
+                                            Text { text: (si + 1) + "."; vertical-alignment: center; color: #888; }
+                                            ComboBox { model: ["Built-in", "Shortcut", "Open app / URL", "Shell command", "Hotkey", "Wait"];
+                                                current-index: step.kind; selected(v) => { root.step-int(si, "kind", self.current-index); } }
+                                            Rectangle {}
+                                            Button { text: "↑"; enabled: si > 0; clicked => { root.step-move(si, -1); } }
+                                            Button { text: "↓"; enabled: si + 1 < editor.steps.length; clicked => { root.step-move(si, 1); } }
+                                            Button { text: "−"; enabled: editor.steps.length > 1; clicked => { root.step-remove(si); } }
+                                        }
+                                        if step.kind == 0: ComboBox { model: step-builtin-titles; current-index: step.builtin;
+                                            selected(v) => { root.step-int(si, "builtin", self.current-index); } }
+                                        if step.kind == 1 || step.kind == 2 || step.kind == 3: HorizontalLayout { spacing: 6px;
+                                            LineEdit { text: step.text; placeholder-text: step.kind == 1 ? "Shortcut name" : step.kind == 2 ? "App, path or URL" : "Command";
+                                                edited(t) => { root.step-string(si, "text", t); } }
+                                            if step.kind == 2: Button { text: "Choose App…"; clicked => { root.step-choose-app(si, "target"); } } }
+                                        if step.kind == 4: KeyRecorder { display: step.keys-display;
+                                            record(t, c, a, s, m) => { root.step-record-key(si, t, c, a, s, m); } }
+                                        if step.kind == 4: HorizontalLayout { spacing: 6px;
+                                            Text { text: step.app-name == "" ? "in the frontmost app" : "in " + step.app-name; color: #999; vertical-alignment: center; }
+                                            Button { text: "Choose App…"; clicked => { root.step-choose-app(si, "app"); } }
+                                            Rectangle {} }
+                                        if step.kind == 5: HorizontalLayout { spacing: 6px;
+                                            Text { text: "Wait (ms)"; vertical-alignment: center; color: #bbb; }
+                                            SpinBox { minimum: 100; maximum: 60000; step-size: 100; value: step.ms;
+                                                edited(v) => { root.step-int(si, "ms", v); } } }
+                                    }
+                                }
+                                HorizontalLayout { spacing: 6px;
+                                    Text { text: "Add step:"; vertical-alignment: center; color: #bbb; }
+                                    for t[ti] in ["Built-in", "Shortcut", "Open", "Shell", "Hotkey", "Wait"]: Button { text: t; clicked => { root.step-add(ti); } }
+                                    Rectangle {} }
+                                Caption { text: "Steps run in order. If one fails, the rest are skipped and the button shows ✗."; }
+                            }
+                            if editor.kind == 6: Row { title: "Contains";
+                                Text { text: editor.folder-count + " of 8 buttons"; vertical-alignment: center; }
+                                Button { text: "Open folder"; clicked => { root.edit-bool("open-folder", true); } }
+                                Rectangle {} }
+                            if editor.kind == 7: Caption { text: "Nothing happens when pressed. Useful for a live value."; }
+                        }
+                        Section {
+                            title: "Live value";
+                            Row { title: "Show a live value";
+                                Switch { checked: editor.live-on; toggled => { root.edit-bool("live", self.checked); } }
+                                Rectangle {} }
+                            if editor.live-on: Row { title: "Command";
+                                LineEdit { text: editor.live-command; edited(t) => { root.edit-string("live-command", t); } } }
+                            if editor.live-on: Row { title: "Refresh every (s)";
+                                SpinBox { minimum: 2; maximum: 3600; value: editor.live-every; edited(v) => { root.edit-int("live-every", v); } }
+                                Rectangle {} }
+                            if editor.live-on: Row { title: "Presets";
+                                for p[pi] in ["Battery", "CPU", "Free disk", "Time", "IP address"]: Button { text: p; clicked => { root.edit-int("live-preset", pi); } }
+                                Rectangle {} }
+                            Caption { text: "The first line the command prints is shown large instead of the icon (up to 12 characters)."; }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button { text: "◀ Move"; enabled: editor.can-move-back; clicked => { root.move-button(-1); } }
+                            Button { text: "Move ▶"; enabled: editor.can-move-forward; clicked => { root.move-button(1); } }
+                            Rectangle {}
+                            Button { text: "Remove this button"; clicked => { root.remove-button(); } }
+                        }
+                    }
+                }
+            }
+
+            // ---------------- Focus timer
+            if page == 1: ScrollView { VerticalLayout {
+                padding: 20px; spacing: 12px;
+                Section { title: "Lengths";
+                    Row { title: "Focus (min)"; SpinBox { minimum: 1; maximum: 180; value: focus-minutes; edited(v) => { root.focus-int("focus", v); } } Rectangle {} }
+                    Row { title: "Choices on screen"; LineEdit { text: focus-choices; placeholder-text: "15, 25, 50"; edited(t) => { root.focus-string("choices", t); } } }
+                    Row { title: "Short break (min)"; SpinBox { minimum: 1; maximum: 180; value: short-break; edited(v) => { root.focus-int("short", v); } } Rectangle {} }
+                    Row { title: "Long break (min)"; SpinBox { minimum: 1; maximum: 180; value: long-break; edited(v) => { root.focus-int("long", v); } } Rectangle {} }
+                    Row { title: "Rounds before long"; SpinBox { minimum: 1; maximum: 12; value: rounds; edited(v) => { root.focus-int("rounds", v); } } Rectangle {} }
+                }
+                if is-mac: Section { title: "Run a Shortcut";
+                    Row { title: "When focus starts"; ComboBox { model: shortcut-names; current-index: on-start-index; selected(v) => { root.focus-string("on-start", v); } } }
+                    Row { title: "When it pauses / ends"; ComboBox { model: shortcut-names; current-index: on-end-index; selected(v) => { root.focus-string("on-end", v); } } }
+                    HorizontalLayout { spacing: 8px; Button { text: "Refresh list"; clicked => { root.refresh-shortcuts(); } } Rectangle {} }
+                    Caption { text: "Runs one of your Shortcuts from the Shortcuts app, only for focus sessions (not breaks)."; }
+                }
+                Section { title: "Today"; Row { title: "Focus sessions"; Text { text: sessions-today; vertical-alignment: center; } } }
+                Rectangle {}
+            } }
+
+            // ---------------- Screen
+            if page == 2: ScrollView { VerticalLayout {
+                padding: 20px; spacing: 12px;
+                if !screen-connected: Caption { text: "Connect the screen to change these. They're stored on the screen itself."; }
+                Section { title: "Display";
+                    Row { title: "Flip screen"; Switch { enabled: screen-connected; checked: flip; toggled => { root.set-setting("flip", self.checked); } } Rectangle {} } }
+                Section { title: "Changing pages";
+                    Row { title: "Tab bar"; Switch { enabled: screen-connected; checked: nav-tabs; toggled => { root.set-setting("nav_tabs", self.checked); } } Rectangle {} }
+                    Row { title: "Tap page dots"; Switch { enabled: screen-connected; checked: nav-dots; toggled => { root.set-setting("nav_dots", self.checked); } } Rectangle {} }
+                    Row { title: "Hold for picker"; Switch { enabled: screen-connected; checked: nav-hold; toggled => { root.set-setting("nav_hold", self.checked); } } Rectangle {} }
+                    Caption { text: "A quick sideways flick anywhere always changes page."; } }
+                Section { title: "Turn the screen off";
+                    Row { title: "When idle"; Switch { enabled: screen-connected; checked: off-idle; toggled => { root.set-setting("off_idle", self.checked); } } Rectangle {} }
+                    Row { title: "With the display"; Switch { enabled: screen-connected; checked: off-sleep; toggled => { root.set-setting("off_sleep", self.checked); } } Rectangle {} }
+                    Row { title: "When offline"; Switch { enabled: screen-connected; checked: off-offline; toggled => { root.set-setting("off_offline", self.checked); } } Rectangle {} }
+                    Caption { text: "A running focus timer keeps the screen on, except when the computer's display sleeps."; } }
+                Rectangle {}
+            } }
+
+            // ---------------- Status
+            if page == 3: ScrollView { VerticalLayout {
+                padding: 20px; spacing: 12px;
+                Section { title: "Deskscreen";
+                    Row { title: "Version"; Text { text: version; vertical-alignment: center; } }
+                    Row { title: "Start at login"; Switch { checked: start-at-login; toggled => { root.set-start-at-login(self.checked); } } Rectangle {} }
+                    Caption { text: "Deskscreen keeps running in the " + (is-mac ? "menu bar" : "system tray") + " when you close this window; quit it from there."; }
+                    HorizontalLayout { spacing: 8px; Button { text: "Open log"; clicked => { root.open-log(); } } Button { text: "Show config file"; clicked => { root.show-config(); } } Rectangle {} } }
+                Section { title: "Screen";
+                    Row { title: "State"; Text { text: screen-connected ? "Connected" : "Not connected"; vertical-alignment: center; } }
+                    if port != "": Row { title: "Port"; Text { text: port; vertical-alignment: center; } }
+                    if firmware != "": Row { title: "Firmware"; Text { text: firmware; vertical-alignment: center; } } }
+                if is-mac: Section { title: "Hotkeys";
+                    Row { title: "Accessibility"; Text { text: accessibility ? "Allowed" : "Not allowed"; vertical-alignment: center; }
+                        if !accessibility: Button { text: "Grant Accessibility…"; clicked => { root.grant-accessibility(); } }
+                        Rectangle {} }
+                    Caption { text: "Hotkey buttons and call-app mute press keys on this Mac, which macOS only allows after you switch on Deskscreen in System Settings → Privacy & Security → Accessibility."; } }
+                Section { title: "Configuration";
+                    Row { title: "File"; Text { text: config-path; vertical-alignment: center; wrap: word-wrap; } }
+                    if config-error != "": Text { text: "⚠ The file has an error, so defaults are in use: " + config-error; color: #E5A04D; wrap: word-wrap; } }
+                Rectangle {}
+            } }
+        }
+    }
+
+    // Icon picker
+    if icon-picker-open: Rectangle {
+        background: #000000a0;
+        TouchArea { clicked => { root.icon-picker-open = false; } }
+        Rectangle {
+            width: 420px; height: 470px;
+            border-radius: 12px; background: #2a2a2a;
+            TouchArea {}
+            VerticalLayout {
+                padding: 14px; spacing: 10px;
+                if editor.can-app-icon: Button { text: "Use the app's own icon"; clicked => { root.use-app-icon(); root.icon-picker-open = false; } }
+                HorizontalLayout { spacing: 8px;
+                    Button { text: "Choose Image…"; clicked => { root.choose-image(); root.icon-picker-open = false; } }
+                    Rectangle {}
+                    emoji := LineEdit { placeholder-text: "Emoji"; width: 80px; }
+                    Button { text: "Use"; enabled: emoji.text != ""; clicked => { root.use-emoji(emoji.text); root.icon-picker-open = false; } } }
+                LineEdit { placeholder-text: "Search icons"; edited(t) => { root.search-icons(t); } }
+                ScrollView {
+                    Rectangle {
+                        height: ceil(icon-choices.length / 7) * 50px;
+                        for choice[ci] in icon-choices: Rectangle {
+                            x: mod(ci, 7) * 54px;
+                            y: floor(ci / 7) * 50px;
+                            width: 46px; height: 46px; border-radius: 8px;
+                            background: choice.name == editor.icon-name ? #4C8DFF55 : ta.has-hover ? #ffffff14 : transparent;
+                            Glyph { text: choice.glyph; font-size: 26px; horizontal-alignment: center; vertical-alignment: center; }
+                            ta := TouchArea { clicked => { root.choose-glyph(choice.name); root.icon-picker-open = false; } }
+                        }
+                    }
+                }
+                HorizontalLayout { Rectangle {} Button { text: "Close"; clicked => { root.icon-picker-open = false; } } }
+            }
+        }
+    }
+}

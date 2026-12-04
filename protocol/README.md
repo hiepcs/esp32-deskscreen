@@ -74,7 +74,7 @@ Without this, bursts lose bytes: see `docs/hardware.md`.
 
 ## Examples
 
-See `fixtures/` — every line there is a valid message, and the bridge's tests
+See `fixtures/` — every line there is a valid message, and the desktop app's tests
 parse and re-encode each one.
 
 ## Focus timer ownership
@@ -85,25 +85,8 @@ reacts to `focus.event`: it runs the configured start / end Shortcuts
 stop or skip, never twice in a row), sends notifications and counts sessions per day (`stats.json`), sending the count back
 as `focus.stats`.
 
-## Deskscreen.app socket API
-
-`~/Library/Application Support/deskscreen/bridge.sock`, mode 0600. Each
-connection carries one JSON request line and gets one JSON response line back:
-`{"ok":true,"data":…}` or `{"ok":false,"error":"…"}`.
-
-| `op` | Fields | `data` |
-| --- | --- | --- |
-| `status` | — | `connected`, `port`, `firmware`, `bridge_version`, `config_path`, `config_error`, `log_path`, `focus_sessions_today`, `accessibility` |
-| `get_config` | — | `config` (the `config.toml` structure as JSON) |
-| `set_config` | `config` | validates, saves `config.toml`, sends changes to the device |
-| `request_accessibility` | — | shows macOS's Accessibility prompt for the bridge |
-| `list_shortcuts` | — | `shortcuts`: the user's Shortcut names (answered without the main loop) |
-| `get_settings` | — | `settings` (`null` while no device is connected) |
-| `set_settings` | `settings` (partial) | forwarded as `settings.set` |
-| `restart` | — | the bridge exits and launchd starts it again |
-
 ## Folders
 
-Navigation lives in the bridge: it keeps the folder path and sends the device
+Navigation lives in the desktop app: it keeps the folder path and sends the device
 only the grid on screen. Inside a folder, slot 0 is Back. `layout` ids keep
 presses, states, values and results from landing on a grid that has changed.
