@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct FocusView: View {
@@ -23,11 +24,43 @@ struct FocusView: View {
                     }
                 }
                 Section {
+                    shortcutPicker("When focus starts or resumes", \.onStartShortcut)
+                    shortcutPicker("When focus pauses, ends or stops", \.onEndShortcut)
+                    HStack {
+                        Button("Refresh list") { store.loadShortcuts() }
+                        Button("Open Shortcuts") {
+                            NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Shortcuts.app"))
+                        }
+                    }
+                } header: {
+                    Text("Run a Shortcut")
+                } footer: {
+                    Text("""
+                    Runs one of your Shortcuts from the Shortcuts app on the Mac, \
+                    only for focus sessions (not breaks). For example, a shortcut with \
+                    Set Focus → Do Not Disturb → On, and another that turns it off.
+                    """)
+                    .foregroundStyle(.secondary)
+                }
+                Section {
                     LabeledContent("Focus sessions today", value: "\(store.status?.focusSessionsToday ?? 0)")
                 }
             }
             .formStyle(.grouped)
         }
+    }
+
+    private func shortcutPicker(_ title: String, _ key: WritableKeyPath<Focus, String>) -> some View {
+        let current = store.config?.focus[keyPath: key] ?? ""
+        let names = store.shortcuts ?? []
+        return Picker(title, selection: focusBinding(key)) {
+            Text("None").tag("")
+            if !current.isEmpty && !names.contains(current) {
+                Text("\(current) (not found)").tag(current)
+            }
+            ForEach(names, id: \.self) { Text($0).tag($0) }
+        }
+        .onAppear { if store.shortcuts == nil { store.loadShortcuts() } }
     }
 
     private func focusBinding<T>(_ key: WritableKeyPath<Focus, T>) -> Binding<T> {

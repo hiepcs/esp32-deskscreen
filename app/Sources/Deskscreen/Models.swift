@@ -14,6 +14,9 @@ struct Focus: Codable, Equatable {
     var shortBreakMinutes: Int
     var longBreakMinutes: Int
     var roundsBeforeLongBreak: Int
+    /// Shortcut names; "" = none.
+    var onStartShortcut: String
+    var onEndShortcut: String
 }
 
 enum Builtin: String, Codable, CaseIterable, Identifiable {

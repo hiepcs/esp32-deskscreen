@@ -22,7 +22,7 @@ pages can add messages without breaking older peers.
 | `debug.row` | `y`, `d` | Reply to `debug.snap`: base64 of one framebuffer row, 480 little-endian RGB565 pixels. |
 | `qa.press` | `index` | A Quick actions button was tapped (index into the last `qa.layout`). |
 | `qa.icon_ack` | `index`, `id`, `ok` | One `qa.icon` was processed (`ok: true` also for a stale id). |
-| `focus.event` | `event`, `round`, `next_min` | Timer phase change: `focus_start`, `focus_end` (completed), `break_start`, `break_end`, `stopped` (stopped, or focus skipped). `round` = completed focus sessions this cycle; `next_min` = length of the phase that follows. |
+| `focus.event` | `event`, `round`, `next_min` | Timer change: `focus_start`, `focus_end` (completed), `break_start`, `break_end`, `stopped` (stopped, or focus skipped), `paused` / `resumed` (focus sessions only). `round` = completed focus sessions this cycle; `next_min` = length of the phase that follows. |
 | `settings` | `flip`, `nav_tabs`, `nav_dots`, `nav_hold`, `off_idle`, `off_sleep`, `off_offline` | The device's stored settings. Sent right after every `ready` and after every change. |
 | `app.open` | — | "Open config on Mac" was tapped on the Settings page. |
 
@@ -78,7 +78,9 @@ parse and re-encode each one.
 ## Focus timer ownership
 
 The device runs the timer, so it keeps going while the Mac is away. The Mac
-reacts to `focus.event`: it sends notifications and counts sessions per day (`stats.json`), sending the count back
+reacts to `focus.event`: it runs the configured start / end Shortcuts
+(`on_start_shortcut` on focus start or resume, `on_end_shortcut` on pause, end,
+stop or skip, never twice in a row), sends notifications and counts sessions per day (`stats.json`), sending the count back
 as `focus.stats`.
 
 ## Deskscreen.app socket API
@@ -92,6 +94,7 @@ connection carries one JSON request line and gets one JSON response line back:
 | `status` | — | `connected`, `port`, `firmware`, `bridge_version`, `config_path`, `config_error`, `log_path`, `focus_sessions_today` |
 | `get_config` | — | `config` (the `config.toml` structure as JSON) |
 | `set_config` | `config` | validates, saves `config.toml`, sends changes to the device |
+| `list_shortcuts` | — | `shortcuts`: the user's Shortcut names (answered without the main loop) |
 | `get_settings` | — | `settings` (`null` while no device is connected) |
 | `set_settings` | `settings` (partial) | forwarded as `settings.set` |
 | `restart` | — | the bridge exits and launchd starts it again |

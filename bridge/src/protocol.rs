@@ -191,6 +191,9 @@ pub enum FocusEventKind {
     BreakEnd,
     /// Stopped by the user, or a focus session was skipped.
     Stopped,
+    /// A focus session was paused / resumed (not reported for breaks).
+    Paused,
+    Resumed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

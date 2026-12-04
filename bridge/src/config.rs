@@ -152,6 +152,10 @@ pub struct Focus {
     pub short_break_minutes: u16,
     pub long_break_minutes: u16,
     pub rounds_before_long_break: u8,
+    /// Shortcut run when a focus session starts or resumes ("" = none).
+    pub on_start_shortcut: String,
+    /// Shortcut run when a focus session pauses, ends, or is stopped/skipped.
+    pub on_end_shortcut: String,
 }
 
 impl Default for Focus {
@@ -162,6 +166,8 @@ impl Default for Focus {
             short_break_minutes: 5,
             long_break_minutes: 15,
             rounds_before_long_break: 4,
+            on_start_shortcut: String::new(),
+            on_end_shortcut: String::new(),
         }
     }
 }

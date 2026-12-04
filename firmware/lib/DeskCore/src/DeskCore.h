@@ -131,7 +131,10 @@ class Gesture {
 
 // ---- Focus timer (Pomodoro) --------------------------------------------------
 enum class FocusPhase { idle, focus, short_break, long_break };
-enum class FocusEvent { focus_start, focus_end, break_start, break_end, stopped };
+// paused / resumed are only reported for focus sessions, not breaks.
+enum class FocusEvent {
+  focus_start, focus_end, break_start, break_end, stopped, paused, resumed
+};
 
 const char* focus_event_name(FocusEvent event);
 

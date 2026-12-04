@@ -127,6 +127,25 @@ pub fn shortcut_exists(name: &str) -> bool {
         .is_some_and(|list| list.names.iter().any(|n| n == name))
 }
 
+/// The user's Shortcuts, freshly listed.
+pub fn shortcut_names() -> Vec<String> {
+    let mut cache = SHORTCUTS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    *cache = None;
+    drop(cache);
+    shortcut_exists("");
+    let cache = SHORTCUTS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let mut names = cache
+        .as_ref()
+        .map(|list| list.names.clone())
+        .unwrap_or_default();
+    names.sort_by_key(|name| name.to_lowercase());
+    names
+}
+
 pub fn run_shortcut(name: &str) -> bool {
     if !shortcut_exists(name) {
         log!("shortcut \"{name}\" doesn't exist; skipped");

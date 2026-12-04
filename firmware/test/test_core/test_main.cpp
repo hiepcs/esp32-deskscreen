@@ -268,15 +268,24 @@ void test_long_break_after_configured_rounds_then_cycle_resets() {
 void test_pause_and_resume_keep_remaining_time() {
   FocusTimer timer = short_timer();
   timer.toggle(0);
-  TEST_ASSERT_TRUE(timer.toggle(30000).empty());  // pause
+  expect_events(timer.toggle(30000), {FocusEvent::paused});
   TEST_ASSERT_TRUE(timer.paused());
   TEST_ASSERT_EQUAL_UINT32(90000, timer.remaining_ms(500000));
   TEST_ASSERT_TRUE(timer.tick(500000).empty());
-  timer.toggle(500000);  // resume
+  expect_events(timer.toggle(500000), {FocusEvent::resumed});
   TEST_ASSERT_FALSE(timer.paused());
   TEST_ASSERT_EQUAL_UINT32(90000, timer.remaining_ms(500000));
   TEST_ASSERT_FALSE(timer.tick(589999).size() > 0);
   TEST_ASSERT_TRUE(timer.tick(590000).size() == 2);
+}
+
+void test_pausing_a_break_reports_nothing() {
+  FocusTimer timer = short_timer();
+  timer.toggle(0);
+  timer.tick(120000);  // -> short break
+  TEST_ASSERT_TRUE(timer.toggle(130000).empty());
+  TEST_ASSERT_TRUE(timer.paused());
+  TEST_ASSERT_TRUE(timer.toggle(140000).empty());
 }
 
 void test_skip_focus_doesnt_count() {
@@ -447,6 +456,7 @@ int main(int, char**) {
   RUN_TEST(test_focus_end_goes_to_short_break_then_back);
   RUN_TEST(test_long_break_after_configured_rounds_then_cycle_resets);
   RUN_TEST(test_pause_and_resume_keep_remaining_time);
+  RUN_TEST(test_pausing_a_break_reports_nothing);
   RUN_TEST(test_skip_focus_doesnt_count);
   RUN_TEST(test_stop_resets_and_only_reports_when_running);
   RUN_TEST(test_focus_length_change_applies_to_next_focus);

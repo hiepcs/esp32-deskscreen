@@ -13,6 +13,8 @@ final class Store: ObservableObject {
     /// Last error from the bridge (e.g. a config it refused).
     @Published var problem: String?
     @Published private(set) var busy = false
+    /// The user's Shortcuts, once loaded.
+    @Published private(set) var shortcuts: [String]?
 
     private let client = BridgeClient()
     private var applyingRemote = false
@@ -93,6 +95,14 @@ final class Store: ObservableObject {
             }
             let problem = message
             await MainActor.run { [weak self] in self?.problem = problem }
+        }
+    }
+
+    func loadShortcuts() {
+        let client = self.client
+        Task {
+            let names = await Task.detached { try? client.shortcuts() }.value
+            self.shortcuts = names
         }
     }
 

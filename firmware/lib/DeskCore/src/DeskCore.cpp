@@ -207,6 +207,8 @@ const char* focus_event_name(FocusEvent event) {
     case FocusEvent::break_start: return "break_start";
     case FocusEvent::break_end: return "break_end";
     case FocusEvent::stopped: return "stopped";
+    case FocusEvent::paused: return "paused";
+    case FocusEvent::resumed: return "resumed";
   }
   return "stopped";
 }
@@ -266,9 +268,15 @@ FocusEvents FocusTimer::toggle(uint32_t now_ms) {
   } else if (paused_) {
     paused_ = false;
     end_ms_ = now_ms + paused_remaining_ms_;
+    if (phase_ == FocusPhase::focus) {
+      events.push_back({FocusEvent::resumed, completed_, 0});
+    }
   } else {
     paused_remaining_ms_ = remaining_ms(now_ms);
     paused_ = true;
+    if (phase_ == FocusPhase::focus) {
+      events.push_back({FocusEvent::paused, completed_, 0});
+    }
   }
   return events;
 }

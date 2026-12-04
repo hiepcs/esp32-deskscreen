@@ -61,6 +61,12 @@ struct BridgeClient {
         _ = try call(["op": "set_settings", "settings": patch])
     }
 
+    /// The user's Shortcuts, by name.
+    func shortcuts() throws -> [String] {
+        struct Wrapped: Decodable { var shortcuts: [String] }
+        return try decode(Wrapped.self, from: call(["op": "list_shortcuts"])).shortcuts
+    }
+
     func restart() throws {
         _ = try call(["op": "restart"])
     }

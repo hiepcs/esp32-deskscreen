@@ -20,6 +20,8 @@ pub enum Effect {
     },
     SetMicMuted(bool),
     Media(Action),
+    /// Run a Shortcut by name (focus start/end hooks).
+    Shortcut(String),
     /// Render the app icon for `target` on `color`; answer with `Input::IconRendered`.
     RenderIcon {
         id: u32,
@@ -78,6 +80,8 @@ pub struct Controller {
     config: Config,
     mic_muted: Option<bool>,
     playing: Option<bool>,
+    /// A focus session is running as far as the start/end Shortcuts know.
+    in_focus: bool,
     settings: Option<DeviceSettings>,
     today: String,
     sessions_today: u32,
@@ -92,6 +96,7 @@ impl Controller {
             config,
             mic_muted: None,
             playing: None,
+            in_focus: false,
             settings: None,
             today,
             sessions_today,
@@ -292,8 +297,11 @@ impl Controller {
 
     fn focus(&mut self, event: FocusEventKind, next_min: u16, out: &mut Output) {
         match event {
-            FocusEventKind::FocusStart | FocusEventKind::BreakStart | FocusEventKind::Stopped => {}
+            FocusEventKind::FocusStart | FocusEventKind::Resumed => self.focus_running(true, out),
+            FocusEventKind::Paused | FocusEventKind::Stopped => self.focus_running(false, out),
+            FocusEventKind::BreakStart => {}
             FocusEventKind::FocusEnd => {
+                self.focus_running(false, out);
                 self.sessions_today += 1;
                 out.messages.push(HostMessage::FocusStats {
                     today: self.sessions_today,
@@ -308,6 +316,24 @@ impl Controller {
                 title: "Break over".into(),
                 body: "Back to focus.".into(),
             }),
+        }
+    }
+
+    /// Runs the start / end Shortcut when the focus state really changes.
+    fn focus_running(&mut self, running: bool, out: &mut Output) {
+        if self.in_focus == running {
+            return;
+        }
+        self.in_focus = running;
+        let focus = &self.config.focus;
+        let shortcut = if running {
+            &focus.on_start_shortcut
+        } else {
+            &focus.on_end_shortcut
+        };
+        if !shortcut.trim().is_empty() {
+            out.effects
+                .push(Effect::Shortcut(shortcut.trim().to_owned()));
         }
     }
 
@@ -558,6 +584,71 @@ mod tests {
         assert!(
             matches!(&out.effects[..], [Effect::Notify { title, .. }] if title == "Break over")
         );
+    }
+
+    fn with_hooks() -> Controller {
+        let mut config = Config::default();
+        config.focus.on_start_shortcut = "Work mode".into();
+        config.focus.on_end_shortcut = "Relax".into();
+        Controller::new(config, "2026-12-03".into(), 0)
+    }
+
+    fn shortcuts(out: &Output) -> Vec<String> {
+        out.effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Shortcut(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn focus_event(c: &mut Controller, event: FocusEventKind) -> Output {
+        c.handle(Input::Focus { event, next_min: 5 })
+    }
+
+    #[test]
+    fn hooks_run_on_start_pause_resume_and_done() {
+        use FocusEventKind::*;
+        let mut c = with_hooks();
+        assert_eq!(
+            shortcuts(&focus_event(&mut c, FocusStart)),
+            vec!["Work mode"]
+        );
+        assert_eq!(shortcuts(&focus_event(&mut c, Paused)), vec!["Relax"]);
+        assert_eq!(shortcuts(&focus_event(&mut c, Resumed)), vec!["Work mode"]);
+        assert_eq!(shortcuts(&focus_event(&mut c, FocusEnd)), vec!["Relax"]);
+        assert!(shortcuts(&focus_event(&mut c, BreakStart)).is_empty());
+        assert!(shortcuts(&focus_event(&mut c, BreakEnd)).is_empty());
+        assert_eq!(
+            shortcuts(&focus_event(&mut c, FocusStart)),
+            vec!["Work mode"]
+        );
+        assert_eq!(shortcuts(&focus_event(&mut c, Stopped)), vec!["Relax"]);
+    }
+
+    #[test]
+    fn hooks_never_run_twice_in_a_row() {
+        use FocusEventKind::*;
+        let mut c = with_hooks();
+        assert!(
+            shortcuts(&focus_event(&mut c, Stopped)).is_empty(),
+            "nothing was running"
+        );
+        focus_event(&mut c, FocusStart);
+        assert!(shortcuts(&focus_event(&mut c, FocusStart)).is_empty());
+        focus_event(&mut c, Paused);
+        assert!(
+            shortcuts(&focus_event(&mut c, Stopped)).is_empty(),
+            "already ended at pause"
+        );
+    }
+
+    #[test]
+    fn no_hooks_configured_means_no_shortcuts() {
+        let mut c = controller();
+        assert!(shortcuts(&focus_event(&mut c, FocusEventKind::FocusStart)).is_empty());
+        assert!(shortcuts(&focus_event(&mut c, FocusEventKind::FocusEnd)).is_empty());
     }
 
     #[test]

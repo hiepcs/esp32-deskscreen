@@ -11,7 +11,7 @@ private let bridgeJSON = """
   {"label":"Deploy","icon":"rocket_launch","color":"orange","type":"shell","command":"make deploy"}
 ],
 "focus":{"focus_minutes":25,"choices":[15,25,50],"short_break_minutes":5,"long_break_minutes":15,
-         "rounds_before_long_break":4}}
+         "rounds_before_long_break":4,"on_start_shortcut":"Work mode","on_end_shortcut":""}}
 """
 
 @Test func decodesBridgeConfig() throws {
@@ -23,6 +23,8 @@ private let bridgeJSON = """
     #expect(config.actions[3].kind == .shell(command: "make deploy"))
     #expect(config.actions[3].color == .orange)
     #expect(config.focus.roundsBeforeLongBreak == 4)
+    #expect(config.focus.onStartShortcut == "Work mode")
+    #expect(config.focus.onEndShortcut == "")
 }
 
 @Test func encodesTheBridgeShape() throws {
@@ -32,6 +34,7 @@ private let bridgeJSON = """
     let focus = try #require(object["focus"] as? [String: Any])
     #expect(focus["rounds_before_long_break"] as? Int == 4)
     #expect(focus["dnd_on_shortcut"] == nil)
+    #expect(focus["on_start_shortcut"] as? String == "Work mode")
     let first = try #require((object["actions"] as? [[String: Any]])?.first)
     #expect(first["type"] as? String == "builtin")
     #expect(first["builtin"] as? String == "mic_mute")

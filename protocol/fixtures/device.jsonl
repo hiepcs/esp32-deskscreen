@@ -12,3 +12,4 @@
 {"t":"settings","v":1,"flip":false,"nav_tabs":true,"nav_dots":true,"nav_hold":false,"off_idle":true,"off_sleep":true,"off_offline":true}
 {"t":"app.open","v":1}
 {"t":"qa.icon_ack","v":1,"index":6,"id":12345,"ok":true}
+{"t":"focus.event","v":1,"event":"paused","round":0,"next_min":0}

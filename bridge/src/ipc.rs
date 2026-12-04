@@ -29,6 +29,8 @@ pub enum Request {
         config: Config,
     },
     GetSettings,
+    /// Names of the user's Shortcuts (for the focus hooks).
+    ListShortcuts,
     SetSettings {
         settings: SettingsPatch,
     },
@@ -88,6 +90,8 @@ fn handle<T>(stream: UnixStream, sink: &Sender<T>, wrap: fn(Call) -> T) -> io::R
     BufReader::new((&stream).take(MAX_REQUEST_BYTES)).read_line(&mut line)?;
     let response = match parse_request(&line) {
         Err(response) => response,
+        // `shortcuts list` can take a second; don't stall the main loop for it.
+        Ok(Request::ListShortcuts) => ok(json!({ "shortcuts": crate::effects::shortcut_names() })),
         Ok(request) => {
             let (reply, answer) = mpsc::channel();
             if sink.send(wrap(Call { request, reply })).is_err() {

@@ -11,7 +11,8 @@ The screen is a set of pages you swipe between, in this order (change it in
   whether it worked.
 - **Focus**: a Pomodoro timer (25/5, a long break after 4 rounds, 15/25/50
   choices) that runs on the screen. The Mac notifies you when a session or a
-  break ends and counts sessions per day.
+  break ends, counts sessions per day, and can run one of your Shortcuts when
+  focus starts/resumes and another when it pauses/ends/stops (chosen in the app).
 - **Music**: what's playing on the Mac (Octave, Music, Spotify, a browser…),
   with album art, progress, previous / play-pause / next and system volume.
 - **Settings**: flip the screen 180°, choose how to change pages and which

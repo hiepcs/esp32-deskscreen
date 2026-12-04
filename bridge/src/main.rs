@@ -243,6 +243,11 @@ fn run_effects(
                     }
                     Effect::Notify { title, body } => effects::notify(&title, &body),
                     Effect::OpenConfigApp => effects::open_config_app(),
+                    Effect::Shortcut(name) => {
+                        if effects::run_shortcut(&name) {
+                            log!("ran shortcut \"{name}\"");
+                        }
+                    }
                     Effect::RenderIcon { id, target, color } => {
                         let jpeg =
                             appicon::render(&target).map(|icon| appicon::compose(&icon, color));
@@ -644,6 +649,8 @@ fn answer_ipc(
                 Some(controller::Input::ConfigChanged(config)),
             )
         }
+        // Answered on the socket thread (see ipc::handle).
+        ipc::Request::ListShortcuts => (ipc::error("unreachable"), None),
         ipc::Request::GetSettings => (ipc::ok(json!({ "settings": controller.settings() })), None),
         ipc::Request::SetSettings { settings } => {
             if controller.settings().is_none() {
