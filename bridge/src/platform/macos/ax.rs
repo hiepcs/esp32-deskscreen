@@ -11,6 +11,8 @@ use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::string::{CFString, CFStringRef};
 
+use crate::mute::classify;
+
 type AXUIElementRef = *const c_void;
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -40,37 +42,6 @@ unsafe extern "C" {
 const MAX_NODES: usize = 4000;
 const MAX_DEPTH: usize = 40;
 const BUDGET: Duration = Duration::from_millis(400);
-
-/// What a label says about the mute state, if anything. Only microphone
-/// controls count: "Mute mic", "Unmute audio", a bare "Mute" / "Unmute"
-/// (optionally with a shortcut hint), never "Mute conversation" and the like.
-pub fn classify(label: &str) -> Option<bool> {
-    let label = label.trim().to_lowercase();
-    let about_mic = |rest: &str| {
-        let rest = rest.trim();
-        rest.is_empty()
-            || rest.starts_with('(')
-            || ["mic", "microphone", "audio", "my audio", "your mic"]
-                .iter()
-                .any(|w| rest.starts_with(w))
-    };
-    for (prefix, muted) in [
-        ("unmute", true),
-        ("turn on mic", true),
-        ("turn on your mic", true),
-        ("turn on microphone", true),
-        ("mute", false),
-        ("turn off mic", false),
-        ("turn off your mic", false),
-        ("turn off microphone", false),
-    ] {
-        if let Some(rest) = label.strip_prefix(prefix) {
-            let turn = prefix.starts_with("turn");
-            return (turn || about_mic(rest)).then_some(muted);
-        }
-    }
-    None
-}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Probe {
@@ -143,7 +114,7 @@ pub fn probe(pid: i32) -> Probe {
 
 /// `collect`: keep looking after a match and record every relevant label (debug).
 pub fn probe_with(pid: i32, collect: bool) -> Probe {
-    if !crate::hotkey::accessibility_granted() {
+    if !super::input::accessibility_granted() {
         return Probe::default();
     }
     // SAFETY: creates a +1 element for the app, released by `Element`.
@@ -265,7 +236,7 @@ fn mute_menu_item(app: &Element) -> Option<(Element, String, bool)> {
 /// front. Returns the state it switched to, or `None` if there's no such item
 /// (e.g. not in a meeting) or it can't be pressed.
 pub fn press_mute_menu(pid: i32) -> Option<bool> {
-    if !crate::hotkey::accessibility_granted() {
+    if !super::input::accessibility_granted() {
         return None;
     }
     let app = open_app(pid);
@@ -289,32 +260,29 @@ pub fn pid_of(process: &str) -> Option<i32> {
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
+/// A call app's mute state from its menu bar or window, if it can be read.
+pub fn probe_mute(process: &str) -> Option<bool> {
+    pid_of(process).and_then(|pid| probe(pid).muted)
+}
+
+/// Clicks the app's own Mute / Unmute menu item; returns the new state.
+pub fn press_mute(process: &str) -> Option<bool> {
+    pid_of(process).and_then(press_mute_menu)
+}
+
+/// Everything a probe saw (debugging new call apps).
+pub fn probe_mute_debug(process: &str) -> Result<serde_json::Value, String> {
+    let pid = pid_of(process).ok_or(format!("{process} isn't running"))?;
+    let probe = probe_with(pid, true);
+    Ok(serde_json::json!({
+        "pid": pid, "muted": probe.muted, "label": probe.label,
+        "source": probe.source, "nodes": probe.nodes, "seen": probe.seen,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn classifies_mute_labels() {
-        assert_eq!(classify("Unmute mic"), Some(true));
-        assert_eq!(classify("Unmute (⌘+Shift+M)"), Some(true));
-        assert_eq!(classify("Turn on microphone"), Some(true));
-        assert_eq!(classify("Mute mic"), Some(false));
-        assert_eq!(classify("Mute audio"), Some(false));
-        assert_eq!(classify("Turn off microphone"), Some(false));
-        assert_eq!(classify("Mute"), Some(false));
-        assert_eq!(classify("Unmute"), Some(true));
-        assert_eq!(classify("Mute all participants"), None);
-        assert_eq!(classify("Mute notifications"), None);
-        assert_eq!(
-            classify("Mute conversation"),
-            None,
-            "Slack's mute-a-chat menu item"
-        );
-        assert_eq!(classify("Mute channel"), None);
-        assert_eq!(classify("Unmute thread"), None);
-        assert_eq!(classify("Share screen"), None);
-        assert_eq!(classify("Community"), None);
-    }
 
     #[test]
     fn probing_without_permission_or_process_is_unknown() {

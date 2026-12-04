@@ -98,17 +98,11 @@ fn handle<T>(stream: UnixStream, sink: &Sender<T>, wrap: fn(Call) -> T) -> io::R
         Err(response) => response,
         // `shortcuts list` can take a second; don't stall the main loop for it.
         // Walks another app's window; keep it off the main loop too.
-        Ok(Request::ProbeMute { process }) => match crate::ax::pid_of(&process) {
-            Some(pid) => {
-                let probe = crate::ax::probe_with(pid, true);
-                ok(json!({
-                    "pid": pid, "muted": probe.muted, "label": probe.label,
-                    "source": probe.source, "nodes": probe.nodes, "seen": probe.seen,
-                }))
-            }
-            None => error(format!("{process} isn't running")),
+        Ok(Request::ProbeMute { process }) => match crate::platform::probe_mute_debug(&process) {
+            Ok(data) => ok(data),
+            Err(message) => error(message),
         },
-        Ok(Request::ListShortcuts) => ok(json!({ "shortcuts": crate::effects::shortcut_names() })),
+        Ok(Request::ListShortcuts) => ok(json!({ "shortcuts": crate::platform::shortcut_names() })),
         Ok(request) => {
             let (reply, answer) = mpsc::channel();
             if sink.send(wrap(Call { request, reply })).is_err() {

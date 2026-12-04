@@ -1,11 +1,11 @@
-//! Side effects on the Mac: Now Playing stream and commands via `media-control`,
-//! display sleep, app names.
+//! Now Playing and media keys via Homebrew's `media-control` (macOS 15.4+
+//! no longer lets ordinary apps use MediaRemote directly); app names.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::Sender;
+use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
 
@@ -18,7 +18,7 @@ const MEDIA_CONTROL_CANDIDATES: &[&str] = &[
     "/usr/local/bin/media-control",
 ];
 
-pub fn media_control_path() -> Option<PathBuf> {
+fn find_media_control() -> Option<PathBuf> {
     MEDIA_CONTROL_CANDIDATES
         .iter()
         .map(PathBuf::from)
@@ -32,29 +32,33 @@ pub fn media_control_path() -> Option<PathBuf> {
         })
 }
 
-/// Run `media-control stream` forever, restarting it if it exits, and send each
-/// update to `sink`. `None` = no now-playing app.
-pub fn spawn_now_playing_stream<T: Send + 'static>(
-    media_control: PathBuf,
-    sink: Sender<T>,
-    wrap: fn(StreamLine) -> Option<T>,
-) {
+fn media_control() -> Option<&'static Path> {
+    static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+    PATH.get_or_init(find_media_control).as_deref()
+}
+
+/// Runs `media-control stream` on a thread for good, restarting it if it exits,
+/// and hands each update to `sink` (which returns false to stop).
+pub fn start_now_playing(sink: impl Fn(StreamLine) -> bool + Send + 'static) -> Result<(), String> {
+    let media_control = media_control()
+        .ok_or("media-control not found; install it with `brew install media-control`")?
+        .to_path_buf();
+    log!("Now Playing via {}", media_control.display());
     thread::spawn(move || {
         loop {
-            match stream_once(&media_control, &sink, wrap) {
-                Ok(()) => log!("media-control stream ended; restarting"),
+            match stream_once(&media_control, &sink) {
+                Ok(true) => return,
+                Ok(false) => log!("media-control stream ended; restarting"),
                 Err(error) => log!("media-control stream failed: {error}; restarting"),
             }
             thread::sleep(Duration::from_secs(3));
         }
     });
+    Ok(())
 }
 
-fn stream_once<T>(
-    media_control: &Path,
-    sink: &Sender<T>,
-    wrap: fn(StreamLine) -> Option<T>,
-) -> std::io::Result<()> {
+/// `Ok(true)` when the sink asked to stop.
+fn stream_once(media_control: &Path, sink: &impl Fn(StreamLine) -> bool) -> std::io::Result<bool> {
     let mut child = Command::new(media_control)
         .args(["stream", "--no-diff", "--micros", "--debounce=150"])
         .stdin(Stdio::null())
@@ -63,25 +67,27 @@ fn stream_once<T>(
         .spawn()?;
     let stdout = child.stdout.take().expect("stdout is piped");
     for line in BufReader::new(stdout).lines() {
-        let line = line?;
-        if let Some(event) = wrap(parse_line(&line))
-            && sink.send(event).is_err()
-        {
+        if !sink(parse_line(&line?)) {
             let _ = child.kill();
-            break;
+            let _ = child.wait();
+            return Ok(true);
         }
     }
     let _ = child.wait();
-    Ok(())
+    Ok(false)
 }
 
-/// `true` if media-control ran it.
-pub fn send_media_command(media_control: &Path, action: Action) -> bool {
+/// Play/pause, next, previous for whatever is playing. Volume goes through
+/// `volume_step`. `true` if media-control ran it.
+pub fn media_command(action: Action) -> bool {
     let argument = match action {
         Action::Toggle => "toggle-play-pause",
         Action::Next => "next-track",
         Action::Prev => "previous-track",
         Action::VolUp | Action::VolDown => return false,
+    };
+    let Some(media_control) = media_control() else {
+        return false;
     };
     match Command::new(media_control)
         .arg(argument)
@@ -100,17 +106,6 @@ pub fn send_media_command(media_control: &Path, action: Action) -> bool {
             false
         }
     }
-}
-
-#[link(name = "CoreGraphics", kind = "framework")]
-unsafe extern "C" {
-    fn CGMainDisplayID() -> u32;
-    fn CGDisplayIsAsleep(display: u32) -> i32;
-}
-
-pub fn main_display_asleep() -> bool {
-    // SAFETY: both are thread-safe CoreGraphics queries with no preconditions.
-    unsafe { CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
 }
 
 /// Bundle id → display name, looked up once with Spotlight.

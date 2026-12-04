@@ -1,6 +1,4 @@
-//! System output volume through `osascript`.
-
-use std::process::Command;
+//! Volume readings and the parsing shared with the Mac's `get volume settings`.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VolumeReading {
@@ -50,51 +48,6 @@ pub fn parse_input_level(text: &str) -> Option<u8> {
         .find_map(|part| part.strip_prefix("input volume:"))
         .and_then(|value| value.parse::<u8>().ok())
         .map(|v| v.min(100))
-}
-
-fn settings_text() -> Option<String> {
-    let output = Command::new("/usr/bin/osascript")
-        .args(["-e", "get volume settings"])
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-pub fn read() -> Option<VolumeReading> {
-    parse_settings(&settings_text()?)
-}
-
-/// Output volume plus the input (microphone) level.
-pub fn read_with_input() -> Option<(VolumeReading, Option<u8>)> {
-    let text = settings_text()?;
-    Some((parse_settings(&text)?, parse_input_level(&text)))
-}
-
-pub fn set_input_level(level: u8) -> bool {
-    Command::new("/usr/bin/osascript")
-        .args(["-e", &format!("set volume input volume {}", level.min(100))])
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
-pub fn step(up: bool) -> Option<VolumeReading> {
-    let current = read()?;
-    let level = current.level?;
-    let next = stepped(level, up);
-    // Raising the volume while muted should unmute, as the keyboard keys do.
-    let script = if up {
-        format!("set volume output volume {next} without output muted")
-    } else {
-        format!("set volume output volume {next}")
-    };
-    Command::new("/usr/bin/osascript")
-        .args(["-e", &script])
-        .status()
-        .ok()?;
-    read()
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-//! Install the bridge as a per-user LaunchAgent.
+//! Start at login: a per-user LaunchAgent running a copy of this binary.
 
 use std::fs;
 use std::io;
@@ -131,6 +131,17 @@ pub fn uninstall(paths: &Paths) -> io::Result<()> {
     }
     let _ = fs::remove_dir(&paths.support_dir);
     Ok(())
+}
+
+/// Copies this binary to the support folder and starts it at login.
+pub fn install_service() -> io::Result<PathBuf> {
+    let paths = Paths::current()?;
+    install(&paths)?;
+    Ok(paths.log_file)
+}
+
+pub fn uninstall_service() -> io::Result<()> {
+    uninstall(&Paths::current()?)
 }
 
 #[cfg(test)]

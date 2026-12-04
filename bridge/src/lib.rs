@@ -1,17 +1,17 @@
 pub mod appicon;
 pub mod artwork;
-pub mod ax;
 pub mod config;
 pub mod control;
 pub mod controller;
 pub mod effects;
 pub mod hotkey;
-pub mod install;
+#[cfg(unix)]
 pub mod ipc;
 pub mod logging;
-pub mod macos;
+pub mod mute;
 pub mod now_playing;
 pub mod outbox;
+pub mod platform;
 pub mod protocol;
 pub mod serial;
 pub mod session;

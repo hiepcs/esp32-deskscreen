@@ -9,16 +9,18 @@ use deskscreen_bridge::config::Config;
 use deskscreen_bridge::control::{self, Request};
 use deskscreen_bridge::controller::{self, Controller, Effect};
 use deskscreen_bridge::effects;
+#[cfg(unix)]
 use deskscreen_bridge::ipc::{self, Call};
 use deskscreen_bridge::now_playing::StreamLine;
 use deskscreen_bridge::outbox::{AckKey, Notice, Outbox};
+use deskscreen_bridge::platform as os;
 use deskscreen_bridge::protocol::{
     Action, DeviceEvent, DeviceMessage, HostMessage, PlaybackState, decode_device, encode_host,
 };
 use deskscreen_bridge::serial::{self, LineReader, ReadOutcome};
 use deskscreen_bridge::session::{Clock, Environment, Input, Session};
-use deskscreen_bridge::volume::{self, VolumeReading};
-use deskscreen_bridge::{appicon, artwork, hotkey, install, log, macos};
+use deskscreen_bridge::volume::VolumeReading;
+use deskscreen_bridge::{appicon, artwork, log};
 use serialport::SerialPort;
 
 const TICK: Duration = Duration::from_millis(250);
@@ -44,13 +46,19 @@ USAGE:
 enum Event {
     Input(Input),
     Control(controller::Input),
-    Device { generation: u64, event: DeviceEvent },
-    SerialLost { generation: u64 },
+    Device {
+        generation: u64,
+        event: DeviceEvent,
+    },
+    SerialLost {
+        generation: u64,
+    },
+    #[cfg(unix)]
     Ipc(Call),
 }
 
 struct MacEnvironment {
-    app_names: macos::AppNames,
+    app_names: os::AppNames,
 }
 
 impl Environment for MacEnvironment {
@@ -81,19 +89,16 @@ fn main() -> ExitCode {
             };
             run(port)
         }
-        Some("install") => install::Paths::current().and_then(|paths| {
-            install::install(&paths)?;
-            println!("installed; logs: {}", paths.log_file.display());
-            Ok(())
+        Some("install") => os::install_service().map(|log_file| {
+            println!("installed; logs: {}", log_file.display());
         }),
-        Some("uninstall") => install::Paths::current().and_then(|paths| install::uninstall(&paths)),
+        Some("uninstall") => os::uninstall_service(),
         Some("snapshot") => match args.get(1) {
             Some(out) => snapshot(PathBuf::from(out)),
             None => return usage(),
         },
         Some("tap" | "hold" | "swipe" | "touchlog") => match control::parse(&args.join(" ")) {
-            Some(request) => install::Paths::current()
-                .and_then(|paths| control::submit(&paths.support_dir, &request)),
+            Some(request) => control::submit(&os::support_dir(), &request),
             None => return usage(),
         },
         _ => return usage(),
@@ -109,9 +114,8 @@ fn main() -> ExitCode {
 
 fn snapshot(out: PathBuf) -> std::io::Result<()> {
     let out = std::path::absolute(out)?;
-    let paths = install::Paths::current()?;
     let _ = std::fs::remove_file(&out);
-    control::submit(&paths.support_dir, &Request::Snapshot(out.clone()))?;
+    control::submit(&os::support_dir(), &Request::Snapshot(out.clone()))?;
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(30) {
         if out.exists() {
@@ -130,35 +134,40 @@ fn usage() -> ExitCode {
     ExitCode::from(2)
 }
 
+/// Where the engine keeps its files.
+struct Paths {
+    support_dir: PathBuf,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    log_file: PathBuf,
+}
+
 fn run(explicit_port: Option<String>) -> std::io::Result<()> {
-    let media_control = macos::media_control_path().ok_or_else(|| {
-        std::io::Error::other(
-            "media-control not found; install it with `brew install media-control`",
-        )
-    })?;
-    log!(
-        "deskscreen-bridge {} starting; media-control at {}",
-        env!("CARGO_PKG_VERSION"),
-        media_control.display()
-    );
-    let paths = install::Paths::current()?;
+    log!("deskscreen-bridge {} starting", env!("CARGO_PKG_VERSION"));
+    let paths = Paths {
+        support_dir: os::support_dir(),
+        log_file: os::log_file(),
+    };
 
     let (events, inbox) = mpsc::channel::<Event>();
-    macos::spawn_now_playing_stream(media_control.clone(), events.clone(), |line| match line {
-        StreamLine::Playing(snapshot) => Some(Event::Input(Input::NowPlaying(Some(snapshot)))),
-        StreamLine::Nothing => Some(Event::Input(Input::NowPlaying(None))),
-        StreamLine::Ignored => None,
-    });
+    let sink = events.clone();
+    if let Err(error) = os::start_now_playing(move |line| {
+        let input = match line {
+            StreamLine::Playing(snapshot) => Input::NowPlaying(Some(snapshot)),
+            StreamLine::Nothing => Input::NowPlaying(None),
+            StreamLine::Ignored => return true,
+        };
+        sink.send(Event::Input(input)).is_ok()
+    }) {
+        log!("{error}");
+    }
     spawn_system_poller(events.clone());
-    let ctx = effects::Context {
-        media_control: media_control.clone(),
-    };
-    let commands = spawn_command_worker(media_control, events.clone());
+    let commands = spawn_command_worker(events.clone());
+    #[cfg(unix)]
     if let Err(error) = ipc::serve(&paths.support_dir, events.clone(), Event::Ipc) {
         log!("config app socket unavailable: {error}");
     }
 
-    event_loop(explicit_port, &paths, &ctx, &events, &inbox, &commands);
+    event_loop(explicit_port, &paths, &events, &inbox, &commands);
     Ok(())
 }
 
@@ -166,14 +175,14 @@ fn spawn_system_poller(events: Sender<Event>) {
     thread::spawn(move || {
         let mut last_date_check: Option<Instant> = None;
         loop {
-            let asleep = macos::main_display_asleep();
+            let asleep = os::display_asleep();
             if events
                 .send(Event::Input(Input::DisplayAsleep(asleep)))
                 .is_err()
             {
                 return;
             }
-            let (reading, input_level) = volume::read_with_input().unwrap_or((
+            let (reading, input_level) = os::volume().unwrap_or((
                 VolumeReading {
                     level: None,
                     muted: false,
@@ -186,27 +195,27 @@ fn spawn_system_poller(events: Sender<Event>) {
             }
             if last_date_check.is_none_or(|at| at.elapsed() >= DATE_CHECK_EVERY) {
                 last_date_check = Some(Instant::now());
-                if let Some(date) = effects::local_date() {
-                    let _ = events.send(Event::Control(controller::Input::Today(date)));
-                }
+                let _ = events.send(Event::Control(controller::Input::Today(
+                    effects::local_date(),
+                )));
             }
             thread::sleep(POLL_EVERY);
         }
     });
 }
 
-fn spawn_command_worker(media_control: PathBuf, events: Sender<Event>) -> Sender<Action> {
+fn spawn_command_worker(events: Sender<Event>) -> Sender<Action> {
     let (sender, receiver) = mpsc::channel::<Action>();
     thread::spawn(move || {
         for action in receiver {
             match action {
                 Action::VolUp | Action::VolDown => {
-                    if let Some(reading) = volume::step(action == Action::VolUp) {
+                    if let Some(reading) = os::volume_step(action == Action::VolUp) {
                         let _ = events.send(Event::Input(Input::Volume(reading)));
                     }
                 }
                 _ => {
-                    macos::send_media_command(&media_control, action);
+                    os::media_command(action);
                 }
             }
         }
@@ -217,8 +226,7 @@ fn spawn_command_worker(media_control: PathBuf, events: Sender<Event>) -> Sender
 /// Runs controller effects off the main loop; outcomes come back as events.
 fn run_effects(
     effects: Vec<Effect>,
-    paths: &install::Paths,
-    ctx: &effects::Context,
+    paths: &Paths,
     events: &Sender<Event>,
     commands: &Sender<Action>,
 ) {
@@ -236,7 +244,6 @@ fn run_effects(
             ),
             effect => {
                 let events = events.clone();
-                let ctx = ctx.clone();
                 let images = paths.support_dir.join("images");
                 thread::spawn(move || match effect {
                     Effect::RunAction {
@@ -244,7 +251,7 @@ fn run_effects(
                         index,
                         kind,
                     } => {
-                        let ok = effects::run_action(&kind, &ctx);
+                        let ok = effects::run_action(&kind);
                         let _ = events.send(Event::Control(controller::Input::ActionDone {
                             layout,
                             index,
@@ -252,14 +259,14 @@ fn run_effects(
                         }));
                     }
                     Effect::SetMicMuted(muted) => {
-                        if !effects::set_mic_muted(muted) {
+                        if !os::set_mic_muted(muted) {
                             log!("could not change the microphone level");
                         }
                     }
-                    Effect::Notify { title, body } => effects::notify(&title, &body),
-                    Effect::OpenConfigApp => effects::open_config_app(),
+                    Effect::Notify { title, body } => os::notify(&title, &body),
+                    Effect::OpenConfigApp => os::open_config_app(),
                     Effect::Shortcut(name) => {
-                        if effects::run_shortcut(&name) {
+                        if os::run_shortcut(&name) {
                             log!("ran shortcut \"{name}\"");
                         }
                     }
@@ -292,7 +299,7 @@ fn run_effects(
                         }));
                     }
                     Effect::ProbeMute { process } => {
-                        let muted = effects::probe_mute(&process);
+                        let muted = os::probe_mute(&process);
                         let _ = events.send(Event::Control(controller::Input::AppMuted {
                             process,
                             muted,
@@ -436,8 +443,7 @@ fn load_config(file: &mut ConfigFile) -> Config {
 
 fn event_loop(
     explicit_port: Option<String>,
-    paths: &install::Paths,
-    ctx: &effects::Context,
+    paths: &Paths,
     events: &Sender<Event>,
     inbox: &Receiver<Event>,
     commands: &Sender<Action>,
@@ -450,7 +456,7 @@ fn event_loop(
             .map_or(0, |d| d.as_millis() as u64),
     };
     let mut session = Session::new(MacEnvironment {
-        app_names: macos::AppNames::default(),
+        app_names: os::AppNames::default(),
     });
 
     let mut config_file = ConfigFile {
@@ -459,7 +465,7 @@ fn event_loop(
         error: None,
     };
     let config = load_config(&mut config_file);
-    let today = effects::local_date().unwrap_or_default();
+    let today = effects::local_date();
     let sessions = effects::load_stats(&paths.support_dir.join("stats.json"))
         .filter(|stats| stats.date == today)
         .map_or(0, |stats| stats.focus_sessions);
@@ -567,6 +573,7 @@ fn event_loop(
                 link = None;
                 outbox.clear();
             }
+            #[cfg(unix)]
             Some(Event::Ipc(call)) => {
                 let (reply, input) =
                     answer_ipc(call.request, &controller, &link, paths, &mut config_file);
@@ -583,12 +590,12 @@ fn event_loop(
         if let Some(playing) = playing {
             let out = controller.handle(controller::Input::Playing(playing));
             outgoing.extend(out.messages);
-            run_effects(out.effects, paths, ctx, events, commands);
+            run_effects(out.effects, paths, events, commands);
         }
         if let Some(input) = control_input {
             let out = controller.handle(input);
             outgoing.extend(out.messages);
-            run_effects(out.effects, paths, ctx, events, commands);
+            run_effects(out.effects, paths, events, commands);
         }
         let outgoing = outbox.push(outgoing, clock().mono_ms);
         send(&mut link, &outgoing);
@@ -601,7 +608,7 @@ fn event_loop(
                 if config_file.error.is_none() {
                     log!("reloaded {}", config_file.path.display());
                     let out = controller.handle(controller::Input::ConfigChanged(config));
-                    run_effects(out.effects, paths, ctx, events, commands);
+                    run_effects(out.effects, paths, events, commands);
                     let messages = outbox.push(out.messages, clock().mono_ms);
                     send(&mut link, &messages);
                 }
@@ -614,7 +621,7 @@ fn event_loop(
             let out = controller.handle(controller::Input::Tick {
                 mono_ms: clock().mono_ms,
             });
-            run_effects(out.effects, paths, ctx, events, commands);
+            run_effects(out.effects, paths, events, commands);
             let live = outbox.push(out.messages, clock().mono_ms);
             send(&mut link, &live);
             // A dropped byte can lose one row; ask once more before giving up.
@@ -677,11 +684,12 @@ fn log_notice(notice: Option<Notice>) {
 }
 
 /// Answers a Deskscreen.app request; may produce a controller input to apply.
+#[cfg(unix)]
 fn answer_ipc(
     request: ipc::Request,
     controller: &Controller,
     link: &Option<Link>,
-    paths: &install::Paths,
+    paths: &Paths,
     config_file: &mut ConfigFile,
 ) -> (serde_json::Value, Option<controller::Input>) {
     use serde_json::json;
@@ -696,7 +704,7 @@ fn answer_ipc(
                 "config_error": config_file.error,
                 "log_path": paths.log_file,
                 "focus_sessions_today": controller.sessions_today(),
-                "accessibility": hotkey::accessibility_granted(),
+                "accessibility": os::accessibility_granted(),
             })),
             None,
         ),
@@ -730,7 +738,7 @@ fn answer_ipc(
             )
         }
         ipc::Request::RequestAccessibility => (
-            ipc::ok(json!({ "granted": hotkey::request_accessibility() })),
+            ipc::ok(json!({ "granted": os::request_accessibility() })),
             None,
         ),
         ipc::Request::Restart => {
