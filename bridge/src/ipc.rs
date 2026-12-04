@@ -100,10 +100,11 @@ fn handle<T>(stream: UnixStream, sink: &Sender<T>, wrap: fn(Call) -> T) -> io::R
         // Walks another app's window; keep it off the main loop too.
         Ok(Request::ProbeMute { process }) => match crate::ax::pid_of(&process) {
             Some(pid) => {
-                let probe = crate::ax::probe(pid);
-                ok(
-                    json!({ "pid": pid, "muted": probe.muted, "label": probe.label, "nodes": probe.nodes }),
-                )
+                let probe = crate::ax::probe_with(pid, true);
+                ok(json!({
+                    "pid": pid, "muted": probe.muted, "label": probe.label,
+                    "source": probe.source, "nodes": probe.nodes, "seen": probe.seen,
+                }))
             }
             None => error(format!("{process} isn't running")),
         },

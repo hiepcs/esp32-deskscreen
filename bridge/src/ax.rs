@@ -49,7 +49,9 @@ pub fn classify(label: &str) -> Option<bool> {
         let rest = rest.trim();
         rest.is_empty()
             || rest.starts_with('(')
-            || ["mic", "microphone", "audio", "my audio", "your mic"].iter().any(|w| rest.starts_with(w))
+            || ["mic", "microphone", "audio", "my audio", "your mic"]
+                .iter()
+                .any(|w| rest.starts_with(w))
     };
     for (prefix, muted) in [
         ("unmute", true),
@@ -74,7 +76,11 @@ pub struct Probe {
     /// `Some(true)` = muted, `Some(false)` = live, `None` = no mute control found.
     pub muted: Option<bool>,
     pub label: Option<String>,
+    /// Where it was found: "menu" or "window".
+    pub source: Option<&'static str>,
     pub nodes: usize,
+    /// Debug: every label seen that mentions mute / mic / audio, with its role.
+    pub seen: Vec<String>,
 }
 
 struct Element(AXUIElementRef);
@@ -127,8 +133,15 @@ impl Element {
     }
 }
 
-/// Looks through the windows of process `pid` for a mute / unmute control.
+/// Looks for a mute / unmute control in process `pid`: first its menu bar,
+/// which apps keep up to date even in the background (Zoom: Meeting → Mute
+/// Audio / Unmute Audio), then its windows (whose toolbars may be hidden).
 pub fn probe(pid: i32) -> Probe {
+    probe_with(pid, false)
+}
+
+/// `collect`: keep looking after a match and record every relevant label (debug).
+pub fn probe_with(pid: i32, collect: bool) -> Probe {
     if !crate::hotkey::accessibility_granted() {
         return Probe::default();
     }
@@ -149,38 +162,60 @@ pub fn probe(pid: i32) -> Probe {
 
     let started = Instant::now();
     let mut probe = Probe::default();
-    let mut stack: Vec<(Element, usize)> = app
-        .children("AXWindows")
-        .into_iter()
-        .map(|w| (w, 0))
-        .collect();
-    while let Some((element, depth)) = stack.pop() {
-        probe.nodes += 1;
-        if probe.nodes > MAX_NODES || started.elapsed() > BUDGET {
-            break;
-        }
-        let role = element.string("AXRole").unwrap_or_default();
-        if matches!(
-            role.as_str(),
-            "AXButton" | "AXCheckBox" | "AXToggle" | "AXMenuButton"
-        ) {
-            for attribute in ["AXTitle", "AXDescription", "AXHelp"] {
-                if let Some(label) = element.string(attribute)
-                    && let Some(muted) = classify(&label)
-                {
-                    probe.muted = Some(muted);
-                    probe.label = Some(label);
-                    return probe;
+    let menu_bar = app.attribute("AXMenuBar").map(|bar| {
+        // SAFETY: AXMenuBar is an AXUIElement; retain to own it.
+        Element(unsafe { CFRetain(bar.as_CFTypeRef()) })
+    });
+    let sources: [(&'static str, Vec<Element>); 2] = [
+        ("menu", menu_bar.into_iter().collect()),
+        ("window", app.children("AXWindows")),
+    ];
+    for (source, roots) in sources {
+        let mut stack: Vec<(Element, usize)> = roots.into_iter().map(|e| (e, 0)).collect();
+        while let Some((element, depth)) = stack.pop() {
+            probe.nodes += 1;
+            if probe.nodes > MAX_NODES || started.elapsed() > BUDGET {
+                return probe;
+            }
+            let role = element.string("AXRole").unwrap_or_default();
+            if matches!(
+                role.as_str(),
+                "AXButton" | "AXCheckBox" | "AXToggle" | "AXMenuButton" | "AXMenuItem"
+            ) {
+                for attribute in ["AXTitle", "AXDescription", "AXHelp"] {
+                    let Some(label) = element.string(attribute) else {
+                        continue;
+                    };
+                    let lower = label.to_lowercase();
+                    if collect
+                        && (lower.contains("mute")
+                            || lower.contains("mic")
+                            || lower.contains("audio"))
+                    {
+                        probe
+                            .seen
+                            .push(format!("{source} {role} {attribute}: {label}"));
+                    }
+                    if probe.muted.is_none()
+                        && let Some(muted) = classify(&label)
+                    {
+                        probe.muted = Some(muted);
+                        probe.label = Some(label);
+                        probe.source = Some(source);
+                        if !collect {
+                            return probe;
+                        }
+                    }
                 }
             }
-        }
-        if depth < MAX_DEPTH {
-            stack.extend(
-                element
-                    .children("AXChildren")
-                    .into_iter()
-                    .map(|c| (c, depth + 1)),
-            );
+            if depth < MAX_DEPTH {
+                stack.extend(
+                    element
+                        .children("AXChildren")
+                        .into_iter()
+                        .map(|c| (c, depth + 1)),
+                );
+            }
         }
     }
     probe
@@ -211,7 +246,11 @@ mod tests {
         assert_eq!(classify("Unmute"), Some(true));
         assert_eq!(classify("Mute all participants"), None);
         assert_eq!(classify("Mute notifications"), None);
-        assert_eq!(classify("Mute conversation"), None, "Slack's mute-a-chat menu item");
+        assert_eq!(
+            classify("Mute conversation"),
+            None,
+            "Slack's mute-a-chat menu item"
+        );
         assert_eq!(classify("Mute channel"), None);
         assert_eq!(classify("Unmute thread"), None);
         assert_eq!(classify("Share screen"), None);
