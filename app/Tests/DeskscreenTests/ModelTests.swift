@@ -102,4 +102,12 @@ private let bridgeJSON = """
     #expect(named.label == "Browse")
 
     #expect(QuickAction.opening(safari).label == "Safari")
+    #expect(QuickAction.opening(safari).icon == QuickAction.appIcon)
+    #expect(QuickAction.opening(safari).iconApp?.path == "/Applications/Safari.app")
+
+    var glyph = QuickAction(label: "Web", icon: "language", color: .gray, kind: .open(target: ""))
+    glyph.open(safari)
+    #expect(glyph.icon == "language", "a chosen glyph is kept")
+    #expect(QuickAction(label: "Mic", icon: QuickAction.appIcon, color: .gray,
+                        kind: .builtin(.micMute)).iconApp == nil)
 }

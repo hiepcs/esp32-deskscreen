@@ -21,6 +21,7 @@ pages can add messages without breaking older peers.
 | `log` | `msg` | Diagnostic text (e.g. `art_decode_failed`, `uart_errors …`). |
 | `debug.row` | `y`, `d` | Reply to `debug.snap`: base64 of one framebuffer row, 480 little-endian RGB565 pixels. |
 | `qa.press` | `index` | A Quick actions button was tapped (index into the last `qa.layout`). |
+| `qa.icon_ack` | `index`, `id`, `ok` | One `qa.icon` was processed (`ok: true` also for a stale id). |
 | `focus.event` | `event`, `round`, `next_min` | Timer phase change: `focus_start`, `focus_end` (completed), `break_start`, `break_end`, `stopped` (stopped, or focus skipped). `round` = completed focus sessions this cycle; `next_min` = length of the phase that follows. |
 | `settings` | `flip`, `nav_tabs`, `nav_dots`, `nav_hold`, `off_idle`, `off_sleep`, `off_offline` | The device's stored settings. Sent right after every `ready` and after every change. |
 | `app.open` | — | "Open config on Mac" was tapped on the Settings page. |
@@ -34,7 +35,8 @@ pages can add messages without breaking older peers.
 | `np.track` | see below | Current Now Playing state. Sent on change and with every `ready`. |
 | `np.vol` | `level` (0–100 or `null`), `muted` (bool) | System output volume. `null` when the output device has no software volume. |
 | `np.art` | `id`, `len`, `ofs`, `d` | One chunk of baseline JPEG album art (≤ 96 KB total). `d` is base64 of at most 3072 raw bytes. Chunks are sent in order; the image is complete when `ofs + decoded(d).len == len`. |
-| `qa.layout` | `buttons[]`: `icon`, `icon_active`, `label`, `color`, `toggle` | The Quick actions grid, ≤ 9 buttons in order. `icon` is one Material Symbols glyph (UTF-8, `assets/icons/icons.tsv`); `icon_active` replaces it while a toggle is active (may be empty); `color` is 0xRRGGBB. |
+| `qa.layout` | `buttons[]`: `icon`, `icon_active`, `icon_id`, `label`, `color`, `toggle` | The Quick actions grid, ≤ 9 buttons in order. `icon` is one Material Symbols glyph (UTF-8, `assets/icons/icons.tsv`); `icon_active` replaces it while a toggle is active (may be empty); a non-zero `icon_id` means "show the `qa.icon` with this id" (the glyph is the placeholder until it arrives); `color` is 0xRRGGBB. |
+| `qa.icon` | `index`, `id`, `d` | An app icon for one button: base64 of a 64×64 baseline JPEG (≤ 3.6 KB) already composited on the button colour. Flow-controlled like art. |
 | `qa.state` | `index`, `active` | Live state of a toggle button (mic muted). |
 | `qa.result` | `index`, `ok` | Outcome of a non-toggle press; the device flashes ✓ / ✗. |
 | `focus.config` | `focus_min`, `choices[]`, `short_min`, `long_min`, `rounds` | Timer lengths. They apply from the next phase. |
@@ -57,10 +59,10 @@ pages can add messages without breaking older peers.
 | `pos_ms` | integer | Playback position at the moment the message was sent. The device advances it locally while `state` is `playing`. |
 | `art` | integer | Artwork id. `0` = no artwork. When it changes, `np.art` chunks with the same id follow. |
 
-## Album art flow control
+## Bulk data flow control (album art, app icons)
 
-Only one `np.art` chunk is in flight at a time: the host sends the next chunk
-after the matching `np.art_ack`. The device acks after its next LVGL render
+Only one `np.art` chunk or `qa.icon` is in flight at a time: the host sends the
+next after the matching `np.art_ack` / `qa.icon_ack`. Icons queue behind art. The device acks after its next LVGL render
 pass, so a chunk never arrives while a large redraw is running. On `ok: false`
 or no ack within 1.5 s the host restarts the image from offset 0, up to 3
 times. A newer image replaces one still being sent; `ready` discards any

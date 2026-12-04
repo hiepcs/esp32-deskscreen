@@ -83,6 +83,10 @@ pub enum HostMessage {
     /// Live state of a toggle button (e.g. mic muted).
     #[serde(rename = "qa.state")]
     QaState { index: u8, active: bool },
+    /// A button's app icon: base64 baseline JPEG, `appicon::ICON_SIZE` square.
+    /// Shown only while the button's `icon_id` in the layout matches `id`.
+    #[serde(rename = "qa.icon")]
+    QaIcon { index: u8, id: u32, d: String },
     /// Outcome of a non-toggle button press, flashed as ✓ / ✗.
     #[serde(rename = "qa.result")]
     QaResult { index: u8, ok: bool },
@@ -110,6 +114,10 @@ pub struct QaButton {
     /// Glyph shown while a toggle is active; empty = keep `icon`.
     #[serde(default)]
     pub icon_active: String,
+    /// Non-zero: show the app icon sent as `qa.icon` with this id instead of
+    /// `icon` (which stays as the placeholder until it arrives).
+    #[serde(default)]
+    pub icon_id: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,6 +217,9 @@ pub enum DeviceMessage {
     DebugRow { y: u16, d: String },
     #[serde(rename = "qa.press")]
     QaPress { index: u8 },
+    /// The device processed one `qa.icon`; `ok: false` = it couldn't use it.
+    #[serde(rename = "qa.icon_ack")]
+    QaIconAck { index: u8, id: u32, ok: bool },
     /// `next_min`: length of the phase that follows (0 when none).
     #[serde(rename = "focus.event")]
     FocusEvent {
@@ -270,6 +281,7 @@ pub fn decode_device(line: &[u8]) -> DeviceEvent {
                 | "np.art_ack"
                 | "debug.row"
                 | "qa.press"
+                | "qa.icon_ack"
                 | "focus.event"
                 | "settings"
                 | "app.open"

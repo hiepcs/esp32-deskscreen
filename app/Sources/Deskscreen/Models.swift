@@ -112,6 +112,14 @@ struct QuickAction: Codable, Equatable, Identifiable {
     var kind: ActionKind
 
     static let maxLabel = 16
+    /// `icon` value meaning "the real icon of the app this button opens".
+    static let appIcon = "app"
+
+    /// The app whose icon this button shows, if it uses the app icon.
+    var iconApp: URL? {
+        guard icon == Self.appIcon, case .open(let target) = kind else { return nil }
+        return AppPicker.app(at: target)
+    }
 
     enum CodingKeys: String, CodingKey {
         case label, icon, color, type, builtin, name, target, command

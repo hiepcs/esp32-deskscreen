@@ -11,14 +11,14 @@ use deskscreen_bridge::controller::{self, Controller, Effect};
 use deskscreen_bridge::effects;
 use deskscreen_bridge::ipc::{self, Call};
 use deskscreen_bridge::now_playing::StreamLine;
-use deskscreen_bridge::outbox::{Notice, Outbox};
+use deskscreen_bridge::outbox::{AckKey, Notice, Outbox};
 use deskscreen_bridge::protocol::{
     Action, DeviceEvent, DeviceMessage, HostMessage, decode_device, encode_host,
 };
 use deskscreen_bridge::serial::{self, LineReader, ReadOutcome};
 use deskscreen_bridge::session::{Clock, Environment, Input, Session};
 use deskscreen_bridge::volume::{self, VolumeReading};
-use deskscreen_bridge::{artwork, install, log, macos};
+use deskscreen_bridge::{appicon, artwork, install, log, macos};
 use serialport::SerialPort;
 
 const TICK: Duration = Duration::from_millis(250);
@@ -243,6 +243,15 @@ fn run_effects(
                     }
                     Effect::Notify { title, body } => effects::notify(&title, &body),
                     Effect::OpenConfigApp => effects::open_config_app(),
+                    Effect::RenderIcon { id, target, color } => {
+                        let jpeg =
+                            appicon::render(&target).map(|icon| appicon::compose(&icon, color));
+                        if jpeg.is_none() {
+                            log!("no app icon for \"{target}\"");
+                        }
+                        let _ = events
+                            .send(Event::Control(controller::Input::IconRendered { id, jpeg }));
+                    }
                     Effect::Media(_) | Effect::SaveStats { .. } => unreachable!(),
                 });
             }
@@ -454,7 +463,14 @@ fn event_loop(
                 }
                 DeviceEvent::Message(DeviceMessage::Log { msg }) => log!("device: {msg}"),
                 DeviceEvent::Message(DeviceMessage::ArtAck { id, ofs, ok }) => {
-                    let next = outbox.ack(id, ofs, ok, clock().mono_ms);
+                    let (next, notice) = outbox.ack(AckKey::Art { id, ofs }, ok, clock().mono_ms);
+                    log_notice(notice);
+                    send(&mut link, &next);
+                }
+                DeviceEvent::Message(DeviceMessage::QaIconAck { index, id, ok }) => {
+                    let (next, notice) =
+                        outbox.ack(AckKey::Icon { index, id }, ok, clock().mono_ms);
+                    log_notice(notice);
                     send(&mut link, &next);
                 }
                 DeviceEvent::Message(DeviceMessage::DebugRow { y, d }) => {
@@ -565,15 +581,19 @@ fn event_loop(
             }
             let mut tick = session.handle(Input::Tick, clock());
             let (retry, notice) = outbox.tick(clock().mono_ms);
-            match notice {
-                Some(Notice::Restarted { id }) => log!("art {id}: no ack, restarting"),
-                Some(Notice::GaveUp { id }) => log!("art {id}: giving up"),
-                None => {}
-            }
+            log_notice(notice);
             tick = outbox.push(tick, clock().mono_ms);
             tick.extend(retry);
             send(&mut link, &tick);
         }
+    }
+}
+
+fn log_notice(notice: Option<Notice>) {
+    match notice {
+        Some(Notice::Restarted(slot)) => log!("{slot:?}: not acked, resending"),
+        Some(Notice::GaveUp(slot)) => log!("{slot:?}: giving up"),
+        None => {}
     }
 }
 

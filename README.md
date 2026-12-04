@@ -6,7 +6,7 @@ The screen is a set of pages you swipe between:
 - **Music**: what's playing on the Mac (Octave, Music, Spotify, a browser…),
   with album art, progress, previous / play-pause / next and system volume.
 - **Quick actions**: a 3×3 grid of buttons that act on the Mac: open an app
-  (pick it in the app), a URL or folder, mic mute (shows state), lock, display
+  (pick it in the app; the button can show the app's real icon), a URL or folder, mic mute (shows state), lock, display
   sleep, play/pause, next track, the focus timer, a Shortcut, or a shell
   command. ✓ / ✗ shows whether it worked.
 - **Focus**: a Pomodoro timer (25/5, a long break after 4 rounds, 15/25/50

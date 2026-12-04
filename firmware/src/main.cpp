@@ -341,7 +341,8 @@ struct JpegSource {
   size_t size;
   size_t offset;
   uint16_t* target;
-  uint16_t width;
+  uint16_t width;   // decoded width = row stride in `target`
+  uint16_t limit;   // target is limit × limit pixels
 };
 
 size_t jpeg_input(JDEC* jd, uint8_t* buffer, size_t count) {
@@ -357,12 +358,12 @@ int jpeg_output(JDEC* jd, void* bitmap, JRECT* rect) {
   auto* source = static_cast<JpegSource*>(jd->device);
   const auto* rgb = static_cast<const uint8_t*>(bitmap);
   for (int y = rect->top; y <= rect->bottom; ++y) {
-    if (y >= kArtSize) {
+    if (y >= source->limit) {
       rgb += (rect->right - rect->left + 1) * 3;
       continue;
     }
     for (int x = rect->left; x <= rect->right; ++x, rgb += 3) {
-      if (x >= kArtSize) continue;
+      if (x >= source->limit) continue;
       source->target[y * source->width + x] =
           ((rgb[0] & 0xF8) << 8) | ((rgb[1] & 0xFC) << 3) | (rgb[2] >> 3);
     }
@@ -375,30 +376,40 @@ void show_art_placeholder() {
   shown_art_id = 0;
 }
 
-bool decode_art(const std::vector<uint8_t>& jpeg) {
+// Decodes a baseline JPEG into `target` (limit × limit RGB565), scaling down
+// by powers of two if needed, and describes it in `dsc`.
+bool decode_jpeg(const uint8_t* data, size_t size, uint16_t* target, uint16_t limit,
+                 lv_img_dsc_t& dsc) {
   static uint8_t pool[4096];
-  const int back = 1 - art_front;
-  JpegSource source{jpeg.data(), jpeg.size(), 0, art_pixels[back], kArtSize};
+  JpegSource source{data, size, 0, target, limit, limit};
   JDEC decoder;
   if (jd_prepare(&decoder, jpeg_input, pool, sizeof(pool), &source) != JDR_OK) {
     return false;
   }
   uint8_t scale = 0;
-  while (scale < 3 && (decoder.width >> scale) > kArtSize) ++scale;
+  while (scale < 3 && (decoder.width >> scale) > limit) ++scale;
   const uint16_t w = decoder.width >> scale;
   const uint16_t h = decoder.height >> scale;
-  if (w == 0 || h == 0 || w > kArtSize || h > kArtSize) return false;
+  if (w == 0 || h == 0 || w > limit || h > limit) return false;
   source.width = w;
   if (jd_decomp(&decoder, jpeg_output, scale) != JDR_OK) return false;
-
-  lv_img_dsc_t& dsc = art_dsc[back];
   dsc.header.always_zero = 0;
   dsc.header.cf = LV_IMG_CF_TRUE_COLOR;
   dsc.header.w = w;
   dsc.header.h = h;
   dsc.data_size = static_cast<uint32_t>(w) * h * 2;
-  dsc.data = reinterpret_cast<const uint8_t*>(art_pixels[back]);
+  dsc.data = reinterpret_cast<const uint8_t*>(target);
   lv_img_cache_invalidate_src(&dsc);
+  return true;
+}
+
+bool decode_art(const std::vector<uint8_t>& jpeg) {
+  const int back = 1 - art_front;
+  lv_img_dsc_t& dsc = art_dsc[back];
+  if (!decode_jpeg(jpeg.data(), jpeg.size(), art_pixels[back], kArtSize, dsc)) {
+    return false;
+  }
+  const uint16_t h = dsc.header.h;
   lv_img_set_src(music.art, &dsc);
   shown_art_h = h;
   place_art();
@@ -675,17 +686,28 @@ void apply_volume(JsonObjectConst volume) {
 // Acks wait for the next LVGL pass: the device drops a few incoming bytes when
 // a large redraw overlaps reception, so the next chunk is only requested once
 // the redraw that this chunk (or a preceding track) caused is done.
+// The host has one bulk message (art chunk or icon) in flight at a time.
 struct PendingAck {
   bool pending = false;
+  bool icon = false;  // qa.icon_ack instead of np.art_ack
   uint32_t id = 0;
-  uint32_t offset = 0;
+  uint32_t offset = 0;  // art: chunk offset; icon: button index
   bool ok = false;
 } pending_ack;
 
 void send_art_ack(uint32_t id, uint32_t offset, bool ok) {
   pending_ack.pending = true;
+  pending_ack.icon = false;
   pending_ack.id = id;
   pending_ack.offset = offset;
+  pending_ack.ok = ok;
+}
+
+void send_icon_ack(uint32_t index, uint32_t id, bool ok) {
+  pending_ack.pending = true;
+  pending_ack.icon = true;
+  pending_ack.id = id;
+  pending_ack.offset = index;
   pending_ack.ok = ok;
 }
 
@@ -693,10 +715,10 @@ void flush_art_ack() {
   if (!pending_ack.pending) return;
   pending_ack.pending = false;
   StaticJsonDocument<128> out;
-  out["t"] = "np.art_ack";
+  out["t"] = pending_ack.icon ? "qa.icon_ack" : "np.art_ack";
   out["v"] = 1;
   out["id"] = pending_ack.id;
-  out["ofs"] = pending_ack.offset;
+  out[pending_ack.icon ? "index" : "ofs"] = pending_ack.offset;
   out["ok"] = pending_ack.ok;
   serializeJson(out, Serial);
   Serial.write('\n');
@@ -756,6 +778,12 @@ struct ActionSlot {
   uint32_t color = 0;
   std::string glyph;
   std::string glyph_active;
+  // App icon: shown while `icon_id` (from the layout) matches the decoded one.
+  lv_obj_t* app_icon = nullptr;
+  uint16_t* app_pixels = nullptr;
+  lv_img_dsc_t app_dsc{};
+  uint32_t icon_id = 0;
+  uint32_t shown_icon_id = 0;
   bool toggle = false;
   bool active = false;
   uint32_t flash_until_ms = 0;
@@ -764,12 +792,22 @@ std::array<ActionSlot, kMaxActions> action_slots{};
 lv_obj_t* actions_empty = nullptr;
 bool actions_enabled = false;
 
+constexpr int kAppIconSize = 64;
+
 void style_action_slot(ActionSlot& slot) {
   const bool on = slot.toggle && slot.active;
   lv_obj_set_style_bg_color(slot.button, lv_color_hex(on ? kNeg : slot.color), 0);
   const std::string& glyph =
       on && !slot.glyph_active.empty() ? slot.glyph_active : slot.glyph;
   set_text_if_changed(slot.icon, glyph.c_str());
+  const bool app = slot.icon_id != 0 && slot.icon_id == slot.shown_icon_id;
+  if (app) {
+    lv_obj_clear_flag(slot.app_icon, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(slot.icon, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    lv_obj_add_flag(slot.app_icon, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(slot.icon, LV_OBJ_FLAG_HIDDEN);
+  }
 }
 
 void on_action(lv_event_t* event) {
@@ -813,6 +851,9 @@ void build_actions_page(lv_obj_t* tile) {
                         reinterpret_cast<void*>(static_cast<uintptr_t>(i)));
     slot.icon = make_label(slot.button, &font_icons_44, kInk);
     lv_obj_align(slot.icon, LV_ALIGN_CENTER, 0, -14);
+    slot.app_icon = lv_img_create(slot.button);
+    lv_obj_align(slot.app_icon, LV_ALIGN_CENTER, 0, -16);
+    lv_obj_add_flag(slot.app_icon, LV_OBJ_FLAG_HIDDEN);
     slot.label = make_label(slot.button, &font_small_14, kInk);
     lv_obj_set_width(slot.label, kCellW - 16);
     lv_obj_set_style_text_align(slot.label, LV_TEXT_ALIGN_CENTER, 0);
@@ -851,6 +892,7 @@ void apply_actions_layout(JsonArrayConst buttons) {
     ActionSlot& slot = action_slots[count];
     slot.glyph = button["icon"] | "";
     slot.glyph_active = button["icon_active"] | "";
+    slot.icon_id = button["icon_id"] | 0u;
     lv_label_set_text(slot.label, button["label"] | "");
     slot.color = button["color"] | kSurface;
     slot.toggle = button["toggle"] | false;
@@ -868,6 +910,39 @@ void apply_actions_layout(JsonArrayConst buttons) {
     lv_obj_add_flag(actions_empty, LV_OBJ_FLAG_HIDDEN);
   }
   set_actions_enabled(actions_enabled);
+}
+
+// qa.icon: decode into the button's own buffer; acked after the next render.
+void apply_action_icon(JsonObjectConst message) {
+  const unsigned index = message["index"] | 255u;
+  const uint32_t id = message["id"] | 0u;
+  if (index >= kMaxActions) {
+    send_icon_ack(index, id, false);
+    return;
+  }
+  ActionSlot& slot = action_slots[index];
+  if (id == 0 || id != slot.icon_id) {
+    send_icon_ack(index, id, true);  // stale: fine, just not shown
+    return;
+  }
+  if (slot.app_pixels == nullptr) {
+    slot.app_pixels = static_cast<uint16_t*>(heap_caps_malloc(
+        kAppIconSize * kAppIconSize * sizeof(uint16_t), MALLOC_CAP_SPIRAM));
+  }
+  const char* data = message["d"] | "";
+  std::vector<uint8_t> jpeg;
+  const bool ok = slot.app_pixels != nullptr &&
+                  desk::base64_decode(data, strlen(data), jpeg) &&
+                  decode_jpeg(jpeg.data(), jpeg.size(), slot.app_pixels, kAppIconSize,
+                              slot.app_dsc);
+  if (ok) {
+    lv_img_set_src(slot.app_icon, &slot.app_dsc);
+    slot.shown_icon_id = id;
+    style_action_slot(slot);
+  } else {
+    send_log("icon_decode_failed");
+  }
+  send_icon_ack(index, id, ok);
 }
 
 void apply_action_state(JsonObjectConst message) {
@@ -1638,6 +1713,8 @@ void handle_line(std::string& line) {
     backlight.set_display_asleep(doc["asleep"] | false);
   } else if (strcmp(type, "qa.layout") == 0) {
     apply_actions_layout(doc["buttons"].as<JsonArrayConst>());
+  } else if (strcmp(type, "qa.icon") == 0) {
+    apply_action_icon(message);
   } else if (strcmp(type, "qa.state") == 0) {
     apply_action_state(message);
   } else if (strcmp(type, "qa.result") == 0) {

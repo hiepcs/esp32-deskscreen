@@ -127,7 +127,12 @@ struct ActionTile: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            Text(Icons.glyph(action.icon)).font(Icons.font(size: 32))
+            if let app = action.iconApp {
+                Image(nsImage: AppPicker.icon(for: app)).resizable().frame(width: 44, height: 44)
+            } else {
+                Text(Icons.glyph(action.icon == QuickAction.appIcon ? "apps" : action.icon))
+                    .font(Icons.font(size: 32))
+            }
             Text(action.label).font(.system(size: 11, weight: .medium)).lineLimit(1)
                 .padding(.horizontal, 4)
         }
@@ -173,12 +178,17 @@ struct ActionEditor: View {
                         choosing.value = true
                     } label: {
                         HStack {
-                            Text(Icons.glyph(action.icon)).font(Icons.font(size: 22))
-                            Text(action.icon).foregroundStyle(.secondary)
+                            if let app = action.iconApp {
+                                Image(nsImage: AppPicker.icon(for: app)).resizable().frame(width: 22, height: 22)
+                                Text("App icon").foregroundStyle(.secondary)
+                            } else {
+                                Text(Icons.glyph(action.icon)).font(Icons.font(size: 22))
+                                Text(action.icon).foregroundStyle(.secondary)
+                            }
                         }
                     }
                     .popover(isPresented: $choosing.value, arrowEdge: .trailing) {
-                        IconPicker(selection: $action.icon) { choosing.value = false }
+                        IconPicker(selection: $action.icon, app: openedApp) { choosing.value = false }
                     }
                 }
                 VStack(alignment: .leading, spacing: 8) {
@@ -208,9 +218,18 @@ struct ActionEditor: View {
         .formStyle(.grouped)
     }
 
+    /// The app an "open" button opens, if any (it can then use the app icon).
+    private var openedApp: URL? {
+        if case .open(let target) = action.kind { return AppPicker.app(at: target) }
+        return nil
+    }
+
     private var tagBinding: Binding<ActionKind.Tag> {
         Binding { action.kind.tag } set: { tag in
-            if tag != action.kind.tag { action.kind = .empty(tag) }
+            guard tag != action.kind.tag else { return }
+            action.kind = .empty(tag)
+            // Only "open" buttons can show an app icon.
+            if action.icon == QuickAction.appIcon { action.icon = "apps" }
         }
     }
 
@@ -253,6 +272,8 @@ struct ActionEditor: View {
 
 struct IconPicker: View {
     @Binding var selection: String
+    /// Offered as the first choice when the button opens an app.
+    var app: URL? = nil
     let done: () -> Void
     @StateObject private var search = Local("")
     private var query: String { search.value }
@@ -264,6 +285,21 @@ struct IconPicker: View {
 
     var body: some View {
         VStack(spacing: 10) {
+            if let app {
+                Button {
+                    selection = QuickAction.appIcon
+                    done()
+                } label: {
+                    HStack {
+                        Image(nsImage: AppPicker.icon(for: app)).resizable().frame(width: 28, height: 28)
+                        Text("Use \(AppPicker.name(of: app))'s own icon")
+                        Spacer()
+                        if selection == QuickAction.appIcon { Image(systemName: "checkmark") }
+                    }
+                }
+                .buttonStyle(.borderless)
+                Divider()
+            }
             TextField("Search icons", text: $search.value).textFieldStyle(.roundedBorder)
             ScrollView {
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(44)), count: 7), spacing: 8) {

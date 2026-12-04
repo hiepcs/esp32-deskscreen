@@ -2,6 +2,10 @@
 //! which side effects to run. Pure, like `session`; effects are executed by
 //! `effects::run` and their outcomes come back as inputs.
 
+use std::collections::{HashMap, HashSet};
+
+use base64::Engine;
+
 use crate::config::{ActionKind, Builtin, Config};
 use crate::protocol::{
     Action, DeviceSettings, FocusAction, FocusEventKind, HostMessage, SettingsPatch,
@@ -16,6 +20,12 @@ pub enum Effect {
     },
     SetMicMuted(bool),
     Media(Action),
+    /// Render the app icon for `target` on `color`; answer with `Input::IconRendered`.
+    RenderIcon {
+        id: u32,
+        target: String,
+        color: u32,
+    },
     Notify {
         title: String,
         body: String,
@@ -49,6 +59,11 @@ pub enum Input {
     SetSettings(SettingsPatch),
     /// The Mac's local date changed (or was read for the first time).
     Today(String),
+    /// Outcome of `Effect::RenderIcon`: the JPEG, or `None` if it isn't an app.
+    IconRendered {
+        id: u32,
+        jpeg: Option<Vec<u8>>,
+    },
 }
 
 #[derive(Default)]
@@ -63,6 +78,9 @@ pub struct Controller {
     settings: Option<DeviceSettings>,
     today: String,
     sessions_today: u32,
+    icons: HashMap<u32, Vec<u8>>,
+    rendering: HashSet<u32>,
+    not_apps: HashSet<u32>,
 }
 
 impl Controller {
@@ -73,6 +91,9 @@ impl Controller {
             settings: None,
             today,
             sessions_today,
+            icons: HashMap::new(),
+            rendering: HashSet::new(),
+            not_apps: HashSet::new(),
         }
     }
 
@@ -130,6 +151,7 @@ impl Controller {
                 }
             }
             Input::SetSettings(patch) => out.messages.push(HostMessage::SettingsSet(patch)),
+            Input::IconRendered { id, jpeg } => self.icon_rendered(id, jpeg, &mut out),
             Input::Today(date) => {
                 if date != self.today {
                     self.today = date;
@@ -149,11 +171,34 @@ impl Controller {
         )
     }
 
-    fn push_layout(&self, out: &mut Output) {
+    /// The layout, the mic state, then each app icon (cached ones now, others
+    /// once rendered).
+    fn push_layout(&mut self, out: &mut Output) {
         out.messages.push(HostMessage::QaLayout {
             buttons: self.config.qa_buttons(),
         });
         self.push_mic_state(out);
+        for (index, id, target, color) in self.config.app_icons() {
+            if let Some(jpeg) = self.icons.get(&id) {
+                out.messages.push(icon_message(index, id, jpeg));
+            } else if !self.not_apps.contains(&id) && self.rendering.insert(id) {
+                out.effects.push(Effect::RenderIcon { id, target, color });
+            }
+        }
+    }
+
+    fn icon_rendered(&mut self, id: u32, jpeg: Option<Vec<u8>>, out: &mut Output) {
+        self.rendering.remove(&id);
+        let Some(jpeg) = jpeg else {
+            self.not_apps.insert(id);
+            return;
+        };
+        for (index, button_id, _, _) in self.config.app_icons() {
+            if button_id == id {
+                out.messages.push(icon_message(index, id, &jpeg));
+            }
+        }
+        self.icons.insert(id, jpeg);
     }
 
     fn push_mic_state(&self, out: &mut Output) {
@@ -254,6 +299,14 @@ impl Controller {
             date: self.today.clone(),
             count: self.sessions_today,
         }
+    }
+}
+
+fn icon_message(index: u8, id: u32, jpeg: &[u8]) -> HostMessage {
+    HostMessage::QaIcon {
+        index,
+        id,
+        d: base64::engine::general_purpose::STANDARD.encode(jpeg),
     }
 }
 
@@ -376,7 +429,11 @@ mod tests {
         let mut c = controller();
         let out = c.handle(Input::Press(42));
         assert!(matches!(out.messages[0], HostMessage::QaLayout { .. }));
-        assert!(out.effects.is_empty());
+        assert!(
+            out.effects
+                .iter()
+                .all(|e| matches!(e, Effect::RenderIcon { .. }))
+        );
     }
 
     #[test]
@@ -481,6 +538,72 @@ mod tests {
         c.handle(Input::DeviceSettings(s));
         c.handle(Input::DeviceLost);
         assert_eq!(c.settings(), None);
+    }
+
+    fn render_effects(out: &Output) -> Vec<u32> {
+        out.effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::RenderIcon { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn icon_messages(out: &Output) -> Vec<(u8, u32)> {
+        out.messages
+            .iter()
+            .filter_map(|m| match m {
+                HostMessage::QaIcon { index, id, .. } => Some((*index, *id)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn app_icons_are_rendered_once_then_sent_after_every_layout() {
+        let mut c = controller();
+        let apps = Config::default().app_icons();
+        let out = c.handle(Input::DeviceReady);
+        assert_eq!(
+            render_effects(&out),
+            apps.iter().map(|a| a.1).collect::<Vec<_>>()
+        );
+        assert!(icon_messages(&out).is_empty());
+        // Asking again while rendering doesn't render twice.
+        assert!(render_effects(&c.handle(Input::DeviceReady)).is_empty());
+
+        let out = c.handle(Input::IconRendered {
+            id: apps[0].1,
+            jpeg: Some(vec![1, 2, 3]),
+        });
+        assert_eq!(icon_messages(&out), vec![(apps[0].0, apps[0].1)]);
+        assert!(
+            matches!(&out.messages[0], HostMessage::QaIcon { d, .. } if d == "AQID"),
+            "base64 JPEG"
+        );
+
+        // Later layouts include the cached icon straight away.
+        let out = c.handle(Input::DeviceReady);
+        assert_eq!(icon_messages(&out), vec![(apps[0].0, apps[0].1)]);
+        assert!(
+            matches!(out.messages[0], HostMessage::QaLayout { .. }),
+            "layout first"
+        );
+    }
+
+    #[test]
+    fn targets_that_are_not_apps_are_not_retried() {
+        let mut c = controller();
+        let apps = Config::default().app_icons();
+        c.handle(Input::DeviceReady);
+        c.handle(Input::IconRendered {
+            id: apps[1].1,
+            jpeg: None,
+        });
+        let out = c.handle(Input::DeviceReady);
+        assert!(!render_effects(&out).contains(&apps[1].1));
+        assert!(!icon_messages(&out).iter().any(|(_, id)| *id == apps[1].1));
     }
 
     #[test]

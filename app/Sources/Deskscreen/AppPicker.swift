@@ -51,7 +51,7 @@ enum AppPicker {
 extension QuickAction {
     /// A new button that opens `app`.
     static func opening(_ app: URL) -> QuickAction {
-        QuickAction(label: AppPicker.label(for: app), icon: "apps", color: .blue,
+        QuickAction(label: AppPicker.label(for: app), icon: QuickAction.appIcon, color: .gray,
                     kind: .open(target: app.path))
     }
 
@@ -64,5 +64,6 @@ extension QuickAction {
             label = AppPicker.label(for: app)
         }
         kind = .open(target: app.path)
+        if icon == "apps" { icon = Self.appIcon }
     }
 }

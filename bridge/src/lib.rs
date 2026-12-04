@@ -1,3 +1,4 @@
+pub mod appicon;
 pub mod artwork;
 pub mod config;
 pub mod control;

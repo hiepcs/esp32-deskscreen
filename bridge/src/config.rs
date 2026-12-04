@@ -12,6 +12,8 @@ use crate::protocol::{FocusSettings, QaButton};
 use crate::text::to_device_text;
 
 pub const MAX_ACTIONS: usize = 9;
+/// `icon = "app"`: show the real icon of the app an `open` button opens.
+pub const APP_ICON: &str = "app";
 pub const MAX_LABEL_CHARS: usize = 16;
 
 const ICONS_TSV: &str = include_str!("../../assets/icons/icons.tsv");
@@ -187,9 +189,9 @@ impl Default for Config {
                 },
                 builtin("Play / Pause", "play_arrow", Builtin::PlayPause),
                 builtin("Next track", "skip_next", Builtin::NextTrack),
-                open("Octave", "music_note", Color::Pink, "Octave"),
-                open("Slack", "chat", Color::Purple, "Slack"),
-                open("Outlook", "mail", Color::Blue, "Microsoft Outlook"),
+                open("Octave", APP_ICON, Color::Gray, "Octave"),
+                open("Slack", APP_ICON, Color::Gray, "Slack"),
+                open("Outlook", APP_ICON, Color::Gray, "Microsoft Outlook"),
             ],
             focus: Focus::default(),
         }
@@ -224,7 +226,13 @@ impl Config {
                     "action {n}: label is over {MAX_LABEL_CHARS} characters"
                 ));
             }
-            if !icons().contains_key(&action.icon) {
+            if action.icon == APP_ICON {
+                if !matches!(action.kind, ActionKind::Open { .. }) {
+                    return fail(format!(
+                        "action {n}: only \"open\" buttons can use the app icon"
+                    ));
+                }
+            } else if !icons().contains_key(&action.icon) {
                 return fail(format!("action {n}: unknown icon \"{}\"", action.icon));
             }
             let empty = match &action.kind {
@@ -294,11 +302,37 @@ impl Config {
         fs::rename(staged, path)
     }
 
+    /// Buttons that show an app icon: (index, icon id, open target, colour).
+    pub fn app_icons(&self) -> Vec<(u8, u32, String, u32)> {
+        self.actions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, action)| match &action.kind {
+                ActionKind::Open { target } if action.icon == APP_ICON => Some((
+                    index as u8,
+                    icon_id(target, action.color.rgb()),
+                    target.clone(),
+                    action.color.rgb(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn qa_buttons(&self) -> Vec<QaButton> {
         self.actions
             .iter()
             .map(|action| QaButton {
-                icon: icons().get(&action.icon).map(char::to_string).unwrap_or_default(),
+                icon: icons()
+                    .get(if action.icon == APP_ICON { "apps" } else { action.icon.as_str() })
+                    .map(char::to_string)
+                    .unwrap_or_default(),
+                icon_id: match &action.kind {
+                    ActionKind::Open { target } if action.icon == APP_ICON => {
+                        icon_id(target, action.color.rgb())
+                    }
+                    _ => 0,
+                },
                 label: to_device_text(&action.label),
                 color: action.color.rgb(),
                 toggle: matches!(action.kind, ActionKind::Builtin { builtin } if builtin.is_toggle()),
@@ -324,6 +358,15 @@ impl Config {
             rounds: f.rounds_before_long_break,
         }
     }
+}
+
+/// Stable, non-zero id for an app icon on a given background.
+pub fn icon_id(target: &str, color: u32) -> u32 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    target.trim().hash(&mut hasher);
+    color.hash(&mut hasher);
+    (hasher.finish() as u32).max(1)
 }
 
 #[cfg(test)]
@@ -418,6 +461,33 @@ mod tests {
         assert_eq!(buttons[2].icon_active, "");
         assert!(!buttons[2].toggle);
         assert_eq!(buttons[3].color, Color::Red.rgb());
+    }
+
+    #[test]
+    fn app_icons_only_on_open_buttons() {
+        let config = Config::default();
+        let apps = config.app_icons();
+        assert_eq!(apps.iter().map(|a| a.0).collect::<Vec<_>>(), vec![6, 7, 8]);
+        let buttons = config.qa_buttons();
+        assert_eq!(buttons[6].icon_id, apps[0].1);
+        assert_ne!(buttons[6].icon_id, 0);
+        assert_eq!(
+            buttons[6].icon,
+            icons()["apps"].to_string(),
+            "placeholder glyph"
+        );
+        assert_eq!(buttons[0].icon_id, 0);
+
+        let mut bad = Config::default();
+        bad.actions[0].icon = APP_ICON.into();
+        assert!(bad.validate().unwrap_err().0.contains("only \"open\""));
+    }
+
+    #[test]
+    fn icon_ids_depend_on_target_and_colour() {
+        assert_eq!(icon_id("Slack", 1), icon_id(" Slack ", 1));
+        assert_ne!(icon_id("Slack", 1), icon_id("Slack", 2));
+        assert_ne!(icon_id("Slack", 1), icon_id("Octave", 1));
     }
 
     #[test]
