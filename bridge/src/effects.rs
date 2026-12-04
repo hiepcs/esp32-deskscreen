@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{ActionKind, Builtin, IconSource, Step};
+use crate::config::{ActionKind, AppMute, Builtin, IconSource, Step};
 use crate::protocol::Action;
 use crate::{hotkey, log, macos};
 
@@ -113,6 +113,40 @@ pub fn press_hotkey(keys: &str, app: &str) -> bool {
         log!("hotkey \"{keys}\" sent");
     }
     sent
+}
+
+/// The frontmost app's bundle id (LaunchServices; no permission needed).
+pub fn frontmost_bundle() -> Option<String> {
+    let front = Command::new("/usr/bin/lsappinfo")
+        .arg("front")
+        .output()
+        .ok()?;
+    let asn = String::from_utf8_lossy(&front.stdout).trim().to_owned();
+    let info = Command::new("/usr/bin/lsappinfo")
+        .args(["info", "-only", "bundleid", &asn])
+        .output()
+        .ok()?;
+    // "CFBundleIdentifier"="com.tinyspeck.slackmacgap"
+    let text = String::from_utf8_lossy(&info.stdout).into_owned();
+    let id = text.rsplit('=').next()?.trim().trim_matches('"').to_owned();
+    (!id.is_empty() && id != "[ NULL ]").then_some(id)
+}
+
+/// Sends a call app's mute shortcut (bringing it to the front) and then
+/// returns to the app that was in front before.
+pub fn app_mute(mute: &AppMute) -> bool {
+    let previous = frontmost_bundle();
+    let sent = press_hotkey(&mute.keys, &mute.app);
+    if let Some(bundle) = previous {
+        std::thread::sleep(Duration::from_millis(150)); // let the app take the keys
+        let _ = quiet(Command::new("/usr/bin/open").args(["-b", &bundle])).status();
+    }
+    sent
+}
+
+/// A call app's mute state from its window, if it can be read.
+pub fn probe_mute(process: &str) -> Option<bool> {
+    crate::ax::pid_of(process).and_then(|pid| crate::ax::probe(pid).muted)
 }
 
 fn run_builtin(builtin: Builtin, ctx: &Context) -> bool {

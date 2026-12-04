@@ -336,9 +336,13 @@ struct ActionEditor: View {
     @ViewBuilder private var kindFields: some View {
         switch action.kind {
         case .builtin(let builtin):
-            Picker("Action", selection: Binding { builtin } set: { action.kind = .builtin($0) }) {
+            Picker("Action", selection: Binding { builtin } set: {
+                action.kind = .builtin($0)
+                if $0 != .micMute { action.mute = nil }
+            }) {
                 ForEach(Builtin.allCases) { Text($0.title).tag($0) }
             }
+            if builtin == .micMute { MuteFields(mute: $action.mute) }
         case .shortcut(let name):
             TextField("Shortcut name", text: Binding { name } set: { action.kind = .shortcut(name: $0) })
             Text("The exact name of a shortcut in the Shortcuts app.")
@@ -379,6 +383,48 @@ struct ActionEditor: View {
         case .none:
             Text("Nothing happens when pressed. Useful for a live value.")
                 .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// The Mic button's "what to mute" choice.
+struct MuteFields: View {
+    @Binding var mute: MuteTarget?
+    @EnvironmentObject private var store: Store
+
+    var body: some View {
+        let current = mute ?? .system
+        Picker("What to mute", selection: Binding { current.choice } set: {
+            mute = $0 == .system ? nil : MuteTarget.from($0)
+        }) {
+            ForEach(MuteTarget.Choice.allCases) { Text($0.title).tag($0) }
+        }
+        if case .custom(let keys, let app) = current {
+            LabeledContent("Mute shortcut") {
+                HotkeyRecorder(keys: Binding { keys } set: { mute = .custom(keys: $0, app: app) })
+            }
+            LabeledContent("In app") {
+                HStack {
+                    if let url = AppPicker.app(at: app) {
+                        Image(nsImage: AppPicker.icon(for: url)).resizable().frame(width: 20, height: 20)
+                        Text(AppPicker.name(of: url))
+                    } else {
+                        Text("None chosen").foregroundStyle(.secondary)
+                    }
+                    Button("Choose App…") {
+                        if let url = AppPicker.choose() { mute = .custom(keys: keys, app: url.path) }
+                    }
+                }
+            }
+        }
+        if current != .system {
+            Text("Sends the app's mute shortcut, bringing it to the front for a moment and then returning to what you were using. The button turns red when the app's own mute control says you're muted; when that can't be read (e.g. not in a call) it just flashes ✓.")
+                .font(.caption).foregroundStyle(.secondary)
+            if store.status?.accessibility == false {
+                Label("Needs Accessibility permission for the bridge (Status → Grant).",
+                      systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange).font(.caption)
+            }
         }
     }
 }

@@ -10,7 +10,7 @@ use std::hash::{Hash, Hasher};
 
 use base64::Engine;
 
-use crate::config::{ActionKind, Builtin, Config, IconSource, Slot};
+use crate::config::{ActionKind, AppMute, Builtin, Config, IconSource, Mute, Slot};
 use crate::protocol::{
     Action, DeviceSettings, FocusAction, FocusEventKind, HostMessage, SettingsPatch,
 };
@@ -18,6 +18,8 @@ use crate::text::to_device_text;
 
 /// Longest live value shown on a button.
 pub const MAX_LIVE_CHARS: usize = 12;
+/// How often a call app's mute state is read from its window.
+pub const MUTE_PROBE_EVERY_MS: u64 = 2_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
@@ -41,6 +43,17 @@ pub enum Effect {
     RunLive {
         key: u64,
         command: String,
+    },
+    /// Send a call app's mute shortcut, then return to the previous app;
+    /// answer with `Input::ActionDone`.
+    AppMute {
+        layout: u32,
+        index: u8,
+        mute: AppMute,
+    },
+    /// Read a call app's mute state; answer with `Input::AppMuted`.
+    ProbeMute {
+        process: String,
     },
     Notify {
         title: String,
@@ -98,6 +111,11 @@ pub enum Input {
     Tick {
         mono_ms: u64,
     },
+    /// A call app's mute state from its window (`None` = couldn't tell).
+    AppMuted {
+        process: String,
+        muted: Option<bool>,
+    },
 }
 
 #[derive(Default)]
@@ -120,6 +138,8 @@ struct SlotInfo {
     kind: Option<ActionKind>,
     icon: Option<(u32, IconSource, u32)>,
     live: Option<(u64, String, u32)>,
+    /// Mic button muting a call app rather than the whole Mac.
+    mute: Option<AppMute>,
 }
 
 pub fn live_key(command: &str) -> u64 {
@@ -144,6 +164,9 @@ pub struct Controller {
     rendering: HashSet<u32>,
     no_icon: HashSet<u32>,
     live: HashMap<u64, LiveState>,
+    /// Call apps' mute states by process, and (last read time, read running).
+    app_muted: HashMap<String, Option<bool>>,
+    mute_probed: HashMap<String, (u64, bool)>,
     now_ms: u64,
 }
 
@@ -163,6 +186,8 @@ impl Controller {
             rendering: HashSet::new(),
             no_icon: HashSet::new(),
             live: HashMap::new(),
+            app_muted: HashMap::new(),
+            mute_probed: HashMap::new(),
             now_ms: 0,
         }
     }
@@ -209,7 +234,7 @@ impl Controller {
                 let toggle = self
                     .slot_infos()
                     .get(usize::from(index))
-                    .is_some_and(|s| s.builtin.is_some_and(Builtin::is_toggle));
+                    .is_some_and(|s| self.shows_state(s));
                 if layout == self.layout && !toggle {
                     out.messages
                         .push(HostMessage::QaResult { layout, index, ok });
@@ -250,6 +275,16 @@ impl Controller {
             Input::Tick { mono_ms } => {
                 self.now_ms = mono_ms;
                 self.run_due_live(&mut out);
+                self.run_due_mute_probes(&mut out);
+            }
+            Input::AppMuted { process, muted } => {
+                if let Some((_, running)) = self.mute_probed.get_mut(&process) {
+                    *running = false;
+                }
+                if self.app_muted.get(&process) != Some(&muted) {
+                    self.app_muted.insert(process, muted);
+                    self.push_toggle_states(&mut out);
+                }
             }
             Input::Today(date) => {
                 if date != self.today {
@@ -274,6 +309,7 @@ impl Controller {
                     kind: None,
                     icon: None,
                     live: None,
+                    mute: None,
                 },
                 Slot::Action(action) => SlotInfo {
                     back: false,
@@ -292,6 +328,12 @@ impl Controller {
                             live.every_secs,
                         )
                     }),
+                    mute: match action.kind {
+                        ActionKind::Builtin {
+                            builtin: Builtin::MicMute,
+                        } => action.mute.as_ref().and_then(Mute::app),
+                        _ => None,
+                    },
                 },
             })
             .collect()
@@ -392,11 +434,59 @@ impl Controller {
         self.icons.insert(id, jpeg);
     }
 
+    /// Whether a slot shows live state (rather than flashing ✓ / ✗).
+    fn shows_state(&self, slot: &SlotInfo) -> bool {
+        match &slot.mute {
+            Some(mute) => self
+                .app_muted
+                .get(&mute.process)
+                .copied()
+                .flatten()
+                .is_some(),
+            None => slot.builtin.is_some_and(Builtin::is_toggle),
+        }
+    }
+
+    fn mic_state(&self, slot: &SlotInfo) -> Option<bool> {
+        match &slot.mute {
+            // An app whose state can't be read shows as not muted.
+            Some(mute) => Some(
+                self.app_muted
+                    .get(&mute.process)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(false),
+            ),
+            None => self.mic_muted,
+        }
+    }
+
+    fn run_due_mute_probes(&mut self, out: &mut Output) {
+        if self.settings.is_none() {
+            return;
+        }
+        for slot in self.slot_infos() {
+            let Some(mute) = slot.mute else { continue };
+            let (last, running) = self
+                .mute_probed
+                .entry(mute.process.clone())
+                .or_insert((0, false));
+            if !*running && (*last == 0 || self.now_ms.saturating_sub(*last) >= MUTE_PROBE_EVERY_MS)
+            {
+                *last = self.now_ms.max(1);
+                *running = true;
+                out.effects.push(Effect::ProbeMute {
+                    process: mute.process,
+                });
+            }
+        }
+    }
+
     /// `qa.state` for every toggle on screen whose state is known.
     fn push_toggle_states(&self, out: &mut Output) {
         for (index, slot) in self.slot_infos().iter().enumerate() {
             let active = match slot.builtin {
-                Some(Builtin::MicMute) => self.mic_muted,
+                Some(Builtin::MicMute) => self.mic_state(slot),
                 Some(Builtin::PlayPause) => self.playing,
                 _ => None,
             };
@@ -443,6 +533,26 @@ impl Controller {
                 self.push_layout(out);
             }
             ActionKind::None => {}
+            ActionKind::Builtin {
+                builtin: Builtin::MicMute,
+            } if slot.mute.is_some() => {
+                let mute = slot.mute.clone().expect("checked");
+                // Flip now if the state is known; the next read confirms or corrects it.
+                if let Some(Some(muted)) = self.app_muted.get(&mute.process).copied() {
+                    self.app_muted.insert(mute.process.clone(), Some(!muted));
+                    self.push_toggle_states(out);
+                }
+                // Read again soon after the shortcut lands.
+                let soon = (self.now_ms + 700)
+                    .saturating_sub(MUTE_PROBE_EVERY_MS)
+                    .max(1);
+                self.mute_probed.insert(mute.process.clone(), (soon, false));
+                out.effects.push(Effect::AppMute {
+                    layout,
+                    index,
+                    mute,
+                });
+            }
             ActionKind::Builtin { builtin } => match builtin {
                 Builtin::MicMute => {
                     let muted = !self.mic_muted.unwrap_or(false);
@@ -583,6 +693,7 @@ mod tests {
             icon: "add".into(),
             color: Color::Gray,
             live: None,
+            mute: None,
             kind,
         }
     }
@@ -626,6 +737,7 @@ mod tests {
             icon: "folder".into(),
             color: Color::Blue,
             live: None,
+            mute: None,
             kind: ActionKind::Folder {
                 actions: vec![
                     action(
@@ -639,6 +751,7 @@ mod tests {
                         icon: "folder".into(),
                         color: Color::Gray,
                         live: None,
+                        mute: None,
                         kind: ActionKind::Folder {
                             actions: vec![action(
                                 "Pull",
@@ -1044,6 +1157,115 @@ mod tests {
             m,
             HostMessage::QaValue { index: 8, text, .. } if text == "a very long " && text.chars().count() == MAX_LIVE_CHARS
         )));
+    }
+
+    fn slack_mic() -> Config {
+        let mut config = Config::default();
+        config.actions[0].mute = Some(Mute::Slack);
+        config
+    }
+
+    fn probes(out: &Output) -> Vec<String> {
+        out.effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::ProbeMute { process } => Some(process.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn app_mute_sends_the_apps_shortcut_not_the_system_mic() {
+        let mut c = connected(slack_mic());
+        let layout = c.layout;
+        let out = press(&mut c, 0);
+        assert!(matches!(
+            &out.effects[..],
+            [Effect::AppMute { index: 0, mute, .. }] if mute.keys == "cmd+shift+space" && mute.app == "Slack"
+        ));
+        // Unknown state: the press flashes a result like a normal button.
+        let out = c.handle(Input::ActionDone {
+            layout,
+            index: 0,
+            ok: true,
+        });
+        assert_eq!(
+            out.messages,
+            vec![HostMessage::QaResult {
+                layout,
+                index: 0,
+                ok: true
+            }]
+        );
+    }
+
+    #[test]
+    fn app_mute_state_is_read_from_the_app_and_shown() {
+        let mut c = connected(slack_mic());
+        assert_eq!(probes(&c.handle(Input::Tick { mono_ms: 1_000 })), ["Slack"]);
+        assert!(
+            probes(&c.handle(Input::Tick { mono_ms: 1_500 })).is_empty(),
+            "still reading"
+        );
+        let layout = c.layout;
+        let out = c.handle(Input::AppMuted {
+            process: "Slack".into(),
+            muted: Some(true),
+        });
+        assert_eq!(
+            out.messages,
+            vec![HostMessage::QaState {
+                layout,
+                index: 0,
+                active: true
+            }]
+        );
+        assert!(probes(&c.handle(Input::Tick { mono_ms: 2_500 })).is_empty());
+        assert_eq!(probes(&c.handle(Input::Tick { mono_ms: 3_000 })), ["Slack"]);
+
+        // Known state: a press flips it at once and doesn't flash a result.
+        let out = press(&mut c, 0);
+        assert!(out.messages.contains(&HostMessage::QaState {
+            layout,
+            index: 0,
+            active: false
+        }));
+        assert!(
+            c.handle(Input::ActionDone {
+                layout,
+                index: 0,
+                ok: true
+            })
+            .messages
+            .is_empty()
+        );
+
+        // The huddle window goes away: unknown, shown as not muted.
+        c.handle(Input::AppMuted {
+            process: "Slack".into(),
+            muted: Some(true),
+        });
+        let out = c.handle(Input::AppMuted {
+            process: "Slack".into(),
+            muted: None,
+        });
+        assert_eq!(
+            out.messages,
+            vec![HostMessage::QaState {
+                layout,
+                index: 0,
+                active: false
+            }]
+        );
+    }
+
+    #[test]
+    fn system_mic_is_unchanged_and_not_probed() {
+        let mut c = connected(Config::default());
+        assert!(probes(&c.handle(Input::Tick { mono_ms: 5_000 })).is_empty());
+        c.handle(Input::MicMuted(false));
+        assert_eq!(press(&mut c, 0).effects, vec![Effect::SetMicMuted(true)]);
     }
 
     #[test]

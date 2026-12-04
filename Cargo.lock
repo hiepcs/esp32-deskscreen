@@ -80,6 +80,7 @@ name = "deskscreen-bridge"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "core-foundation",
  "image",
  "serde",
  "serde_json",

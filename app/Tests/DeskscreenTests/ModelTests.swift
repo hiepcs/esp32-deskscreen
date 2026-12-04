@@ -198,3 +198,22 @@ private let bridgeJSON = """
     #expect(croppedRep.pixelsWide == 128 && croppedRep.pixelsHigh == 128)
     #expect((croppedRep.colorAt(x: 2, y: 64)?.redComponent ?? 0) > 0.9, "fills edge to edge")
 }
+
+@Test func micMuteTargetsRoundTrip() throws {
+    let json = """
+    [{"label":"Mic","icon":"mic","color":"gray","type":"builtin","builtin":"mic_mute","mute":{"target":"slack"}},
+     {"label":"Mic2","icon":"mic","color":"gray","type":"builtin","builtin":"mic_mute",
+      "mute":{"target":"custom","keys":"cmd+d","app":"/Applications/Google Chrome.app"}},
+     {"label":"Mic","icon":"mic","color":"gray","type":"builtin","builtin":"mic_mute"}]
+    """
+    let actions = try BridgeClient.decoder.decode([QuickAction].self, from: Data(json.utf8))
+    #expect(actions[0].mute == .slack)
+    #expect(actions[1].mute == .custom(keys: "cmd+d", app: "/Applications/Google Chrome.app"))
+    #expect(actions[2].mute == nil)
+    let back = try JSONSerialization.jsonObject(with: BridgeClient.encoder.encode(actions)) as? [[String: Any]]
+    #expect((back?[0]["mute"] as? [String: Any])?["target"] as? String == "slack")
+    #expect(back?[2]["mute"] == nil, "system is the default and isn't written")
+    var system = actions[0]
+    system.mute = .system
+    #expect(system == actions[2], "system and nil are the same")
+}

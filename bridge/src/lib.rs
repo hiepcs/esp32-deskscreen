@@ -1,5 +1,6 @@
 pub mod appicon;
 pub mod artwork;
+pub mod ax;
 pub mod config;
 pub mod control;
 pub mod controller;

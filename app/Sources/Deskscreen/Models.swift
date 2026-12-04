@@ -202,6 +202,79 @@ enum ActionKind: Equatable {
     }
 }
 
+/// What the Mic button mutes (bridge: config::Mute).
+enum MuteTarget: Equatable, Codable, Hashable {
+    case system, slack, zoom, teams, chime
+    case custom(keys: String, app: String)
+
+    enum Choice: String, CaseIterable, Identifiable {
+        case system, slack, zoom, teams, chime, custom
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .system: "The Mac's whole microphone"
+            case .slack: "Slack huddle (⌘⇧Space)"
+            case .zoom: "Zoom (⌘⇧A)"
+            case .teams: "Microsoft Teams (⌘⇧M)"
+            case .chime: "Amazon Chime (⌘Y)"
+            case .custom: "Another app (custom shortcut)"
+            }
+        }
+    }
+
+    var choice: Choice {
+        switch self {
+        case .system: .system
+        case .slack: .slack
+        case .zoom: .zoom
+        case .teams: .teams
+        case .chime: .chime
+        case .custom: .custom
+        }
+    }
+
+    static func from(_ choice: Choice) -> MuteTarget {
+        switch choice {
+        case .system: .system
+        case .slack: .slack
+        case .zoom: .zoom
+        case .teams: .teams
+        case .chime: .chime
+        case .custom: .custom(keys: "", app: "")
+        }
+    }
+
+    enum CodingKeys: String, CodingKey { case target, keys, app }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        switch try c.decode(String.self, forKey: .target) {
+        case "slack": self = .slack
+        case "zoom": self = .zoom
+        case "teams": self = .teams
+        case "chime": self = .chime
+        case "custom": self = .custom(keys: try c.decode(String.self, forKey: .keys),
+                                      app: try c.decode(String.self, forKey: .app))
+        default: self = .system
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .system: try c.encode("system", forKey: .target)
+        case .slack: try c.encode("slack", forKey: .target)
+        case .zoom: try c.encode("zoom", forKey: .target)
+        case .teams: try c.encode("teams", forKey: .target)
+        case .chime: try c.encode("chime", forKey: .target)
+        case .custom(let keys, let app):
+            try c.encode("custom", forKey: .target)
+            try c.encode(keys, forKey: .keys)
+            try c.encode(app, forKey: .app)
+        }
+    }
+}
+
 struct Live: Codable, Equatable {
     var command: String
     var everySecs: Int = 10
@@ -214,6 +287,8 @@ struct QuickAction: Codable, Equatable, Identifiable {
     var icon: String
     var color: ActionColor
     var live: Live?
+    /// Mic button only; nil = the Mac's whole microphone.
+    var mute: MuteTarget?
     var kind: ActionKind
 
     static let maxLabel = 16
@@ -236,7 +311,7 @@ struct QuickAction: Codable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case label, icon, color, live, type, builtin, name, target, command, keys, app, steps, actions
+        case label, icon, color, live, mute, type, builtin, name, target, command, keys, app, steps, actions
     }
 
     init(label: String, icon: String, color: ActionColor, kind: ActionKind, live: Live? = nil) {
@@ -253,6 +328,7 @@ struct QuickAction: Codable, Equatable, Identifiable {
         icon = try c.decode(String.self, forKey: .icon)
         color = try c.decodeIfPresent(ActionColor.self, forKey: .color) ?? .gray
         live = try c.decodeIfPresent(Live.self, forKey: .live)
+        mute = try c.decodeIfPresent(MuteTarget.self, forKey: .mute)
         switch try c.decode(String.self, forKey: .type) {
         case "builtin": kind = .builtin(try c.decode(Builtin.self, forKey: .builtin))
         case "shortcut": kind = .shortcut(name: try c.decode(String.self, forKey: .name))
@@ -275,6 +351,7 @@ struct QuickAction: Codable, Equatable, Identifiable {
         try c.encode(icon, forKey: .icon)
         try c.encode(color, forKey: .color)
         try c.encodeIfPresent(live, forKey: .live)
+        if let mute, mute != .system { try c.encode(mute, forKey: .mute) }
         switch kind {
         case .builtin(let builtin):
             try c.encode("builtin", forKey: .type)
@@ -304,7 +381,8 @@ struct QuickAction: Codable, Equatable, Identifiable {
     }
 
     static func == (a: QuickAction, b: QuickAction) -> Bool {
-        a.label == b.label && a.icon == b.icon && a.color == b.color && a.live == b.live && a.kind == b.kind
+        a.label == b.label && a.icon == b.icon && a.color == b.color && a.live == b.live
+            && (a.mute ?? .system) == (b.mute ?? .system) && a.kind == b.kind
     }
 }
 

@@ -33,6 +33,10 @@ pub enum Request {
     ListShortcuts,
     /// Show macOS's Accessibility prompt for the bridge (needed for hotkeys).
     RequestAccessibility,
+    /// Debug: read a call app's mute control now (e.g. "Slack").
+    ProbeMute {
+        process: String,
+    },
     SetSettings {
         settings: SettingsPatch,
     },
@@ -93,6 +97,16 @@ fn handle<T>(stream: UnixStream, sink: &Sender<T>, wrap: fn(Call) -> T) -> io::R
     let response = match parse_request(&line) {
         Err(response) => response,
         // `shortcuts list` can take a second; don't stall the main loop for it.
+        // Walks another app's window; keep it off the main loop too.
+        Ok(Request::ProbeMute { process }) => match crate::ax::pid_of(&process) {
+            Some(pid) => {
+                let probe = crate::ax::probe(pid);
+                ok(
+                    json!({ "pid": pid, "muted": probe.muted, "label": probe.label, "nodes": probe.nodes }),
+                )
+            }
+            None => error(format!("{process} isn't running")),
+        },
         Ok(Request::ListShortcuts) => ok(json!({ "shortcuts": crate::effects::shortcut_names() })),
         Ok(request) => {
             let (reply, answer) = mpsc::channel();

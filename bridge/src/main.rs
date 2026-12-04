@@ -272,6 +272,25 @@ fn run_effects(
                         let _ = events
                             .send(Event::Control(controller::Input::IconRendered { id, jpeg }));
                     }
+                    Effect::AppMute {
+                        layout,
+                        index,
+                        mute,
+                    } => {
+                        let ok = effects::app_mute(&mute);
+                        let _ = events.send(Event::Control(controller::Input::ActionDone {
+                            layout,
+                            index,
+                            ok,
+                        }));
+                    }
+                    Effect::ProbeMute { process } => {
+                        let muted = effects::probe_mute(&process);
+                        let _ = events.send(Event::Control(controller::Input::AppMuted {
+                            process,
+                            muted,
+                        }));
+                    }
                     Effect::RunLive { key, command } => {
                         let text = effects::run_live(&command);
                         let _ =
@@ -690,7 +709,9 @@ fn answer_ipc(
             )
         }
         // Answered on the socket thread (see ipc::handle).
-        ipc::Request::ListShortcuts => (ipc::error("unreachable"), None),
+        ipc::Request::ListShortcuts | ipc::Request::ProbeMute { .. } => {
+            (ipc::error("unreachable"), None)
+        }
         ipc::Request::GetSettings => (ipc::ok(json!({ "settings": controller.settings() })), None),
         ipc::Request::SetSettings { settings } => {
             if controller.settings().is_none() {

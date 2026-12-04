@@ -7,7 +7,8 @@ The screen is a set of pages you swipe between, in this order (change it in
 - **Quick actions**: a 3×3 grid of buttons that act on the Mac (Stream Deck style):
   **folders** of more buttons (nested; slot 1 is Back, hold it for the top grid),
   **hotkeys** (record a shortcut, optionally sent to a chosen app),
-  **multi-actions** (steps in order, with waits), **live values** (a command's
+  **multi-actions** (steps in order, with waits), **Mic mute** for the whole Mac or just one call app (Slack huddle, Zoom, Teams,
+  Chime, or any app + shortcut; the state is read from the app's window), **live values** (a command's
   output shown large, refreshed every N s), **custom images and emoji**, opening
   an app (pick it in the app; the button can show the app's real icon), a URL or folder, mic mute (shows state), lock, display
   sleep, play/pause (shows ⏸ while playing), next track, the focus timer

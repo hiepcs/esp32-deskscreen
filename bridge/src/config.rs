@@ -64,6 +64,9 @@ pub struct QuickAction {
     /// Show the output of a command instead of the icon, refreshed periodically.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<Live>,
+    /// Mic button only: what it mutes (default: the Mac's whole microphone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mute: Option<Mute>,
     #[serde(flatten)]
     pub kind: ActionKind,
 }
@@ -82,6 +85,63 @@ impl Live {
 
     fn default_every() -> u32 {
         10
+    }
+}
+
+/// What the Mic button mutes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "target", rename_all = "snake_case")]
+pub enum Mute {
+    /// The Mac's input volume (today's behaviour).
+    System,
+    Slack,
+    Zoom,
+    Teams,
+    Chime,
+    /// Any app: its mute shortcut, sent with the app in front.
+    Custom {
+        keys: String,
+        app: String,
+    },
+}
+
+/// How to mute in a call app: the shortcut, the app to send it to, and its
+/// process name (for reading the mute state from its window).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppMute {
+    pub keys: String,
+    pub app: String,
+    pub process: String,
+}
+
+impl Mute {
+    pub fn app(&self) -> Option<AppMute> {
+        let preset = |keys: &str, app: &str, process: &str| {
+            Some(AppMute {
+                keys: keys.into(),
+                app: app.into(),
+                process: process.into(),
+            })
+        };
+        match self {
+            Mute::System => None,
+            Mute::Slack => preset("cmd+shift+space", "Slack", "Slack"),
+            Mute::Zoom => preset("cmd+shift+a", "zoom.us", "zoom.us"),
+            Mute::Teams => preset("cmd+shift+m", "Microsoft Teams", "MSTeams"),
+            Mute::Chime => preset("cmd+y", "Amazon Chime", "Amazon Chime"),
+            Mute::Custom { keys, app } => {
+                let name = app.trim().trim_end_matches('/');
+                let process = std::path::Path::new(name)
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                Some(AppMute {
+                    keys: keys.clone(),
+                    app: name.to_owned(),
+                    process,
+                })
+            }
+        }
     }
 }
 
@@ -254,6 +314,7 @@ fn builtin(label: &str, icon: &str, builtin: Builtin) -> QuickAction {
         icon: icon.into(),
         color: Color::Gray,
         live: None,
+        mute: None,
         kind: ActionKind::Builtin { builtin },
     }
 }
@@ -264,6 +325,7 @@ fn open(label: &str, icon: &str, color: Color, target: &str) -> QuickAction {
         icon: icon.into(),
         color,
         live: None,
+        mute: None,
         kind: ActionKind::Open {
             target: target.into(),
         },
@@ -375,6 +437,23 @@ impl QuickAction {
             }
         } else if !icons().contains_key(&self.icon) {
             return Err(fail(format!("{name}: unknown icon \"{}\"", self.icon)));
+        }
+        if let Some(mute) = &self.mute {
+            if self.kind
+                != (ActionKind::Builtin {
+                    builtin: Builtin::MicMute,
+                })
+            {
+                return Err(fail(format!(
+                    "{name}: only the Mic button has a mute setting"
+                )));
+            }
+            if let Mute::Custom { keys, app } = mute {
+                hotkey::parse(keys).map_err(|e| fail(format!("{name}: mute shortcut: {e}")))?;
+                if app.trim().is_empty() {
+                    return Err(fail(format!("{name}: choose the app to mute in")));
+                }
+            }
         }
         if let Some(live) = &self.live {
             if live.command.trim().is_empty() {
@@ -627,6 +706,7 @@ mod tests {
             icon: icon.into(),
             color: Color::Gray,
             live: None,
+            mute: None,
             kind,
         }
     }
@@ -833,6 +913,45 @@ mod tests {
         );
         let nested_error = check(folder("F", vec![action("", "add", ActionKind::None)]));
         assert!(nested_error.contains("action 9 › 1"), "{nested_error}");
+    }
+
+    #[test]
+    fn mute_targets() {
+        assert_eq!(Mute::System.app(), None);
+        let slack = Mute::Slack.app().unwrap();
+        assert_eq!(
+            (slack.keys.as_str(), slack.process.as_str()),
+            ("cmd+shift+space", "Slack")
+        );
+        assert_eq!(Mute::Teams.app().unwrap().process, "MSTeams");
+        let custom = Mute::Custom {
+            keys: "cmd+d".into(),
+            app: "/Applications/Google Chrome.app".into(),
+        }
+        .app()
+        .unwrap();
+        assert_eq!(custom.process, "Google Chrome");
+
+        let mut config = Config::default();
+        config.actions[0].mute = Some(Mute::Slack);
+        config.validate().unwrap();
+        assert_eq!(Config::parse(&config.to_toml()), Ok(config.clone()));
+        assert!(config.to_toml().contains("target = \"slack\""));
+
+        config.actions[1].mute = Some(Mute::Zoom);
+        assert!(
+            config
+                .validate()
+                .unwrap_err()
+                .0
+                .contains("only the Mic button")
+        );
+        config.actions[1].mute = None;
+        config.actions[0].mute = Some(Mute::Custom {
+            keys: "cmd+nope".into(),
+            app: "X".into(),
+        });
+        assert!(config.validate().unwrap_err().0.contains("mute shortcut"));
     }
 
     #[test]

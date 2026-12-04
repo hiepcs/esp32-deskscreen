@@ -1,0 +1,227 @@
+//! Reads a call app's mute state from its window through the Accessibility
+//! API, the way a screen reader would: find a control labelled "Mute…" or
+//! "Unmute…". Needs the bridge's Accessibility permission. Best effort: apps
+//! that redesign their windows can break it, and then the state is unknown.
+
+use std::ffi::c_void;
+use std::time::{Duration, Instant};
+
+use core_foundation::array::{CFArray, CFArrayRef};
+use core_foundation::base::{CFType, CFTypeRef, TCFType};
+use core_foundation::boolean::CFBoolean;
+use core_foundation::string::{CFString, CFStringRef};
+
+type AXUIElementRef = *const c_void;
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
+    fn AXUIElementCopyAttributeValue(
+        element: AXUIElementRef,
+        attribute: CFStringRef,
+        value: *mut CFTypeRef,
+    ) -> i32;
+    fn AXUIElementSetAttributeValue(
+        element: AXUIElementRef,
+        attribute: CFStringRef,
+        value: CFTypeRef,
+    ) -> i32;
+    fn AXUIElementSetMessagingTimeout(element: AXUIElementRef, seconds: f32) -> i32;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRetain(object: CFTypeRef) -> CFTypeRef;
+    fn CFRelease(object: CFTypeRef);
+}
+
+/// Limits so a huge window (Electron apps expose their whole page) can't stall us.
+const MAX_NODES: usize = 4000;
+const MAX_DEPTH: usize = 40;
+const BUDGET: Duration = Duration::from_millis(400);
+
+/// What a label says about the mute state, if anything. Only microphone
+/// controls count: "Mute mic", "Unmute audio", a bare "Mute" / "Unmute"
+/// (optionally with a shortcut hint), never "Mute conversation" and the like.
+pub fn classify(label: &str) -> Option<bool> {
+    let label = label.trim().to_lowercase();
+    let about_mic = |rest: &str| {
+        let rest = rest.trim();
+        rest.is_empty()
+            || rest.starts_with('(')
+            || ["mic", "microphone", "audio", "my audio", "your mic"].iter().any(|w| rest.starts_with(w))
+    };
+    for (prefix, muted) in [
+        ("unmute", true),
+        ("turn on mic", true),
+        ("turn on your mic", true),
+        ("turn on microphone", true),
+        ("mute", false),
+        ("turn off mic", false),
+        ("turn off your mic", false),
+        ("turn off microphone", false),
+    ] {
+        if let Some(rest) = label.strip_prefix(prefix) {
+            let turn = prefix.starts_with("turn");
+            return (turn || about_mic(rest)).then_some(muted);
+        }
+    }
+    None
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Probe {
+    /// `Some(true)` = muted, `Some(false)` = live, `None` = no mute control found.
+    pub muted: Option<bool>,
+    pub label: Option<String>,
+    pub nodes: usize,
+}
+
+struct Element(AXUIElementRef);
+
+impl Drop for Element {
+    fn drop(&mut self) {
+        // SAFETY: we own one reference to this element.
+        unsafe { CFRelease(self.0) }
+    }
+}
+
+impl Element {
+    fn attribute(&self, name: &str) -> Option<CFType> {
+        let key = CFString::new(name);
+        let mut value: CFTypeRef = std::ptr::null();
+        // SAFETY: valid element and key; on success we own `value` (Copy rule).
+        let status =
+            unsafe { AXUIElementCopyAttributeValue(self.0, key.as_concrete_TypeRef(), &mut value) };
+        if status != 0 || value.is_null() {
+            return None;
+        }
+        // SAFETY: `value` is a +1 CF object we now hand to CFType.
+        Some(unsafe { CFType::wrap_under_create_rule(value) })
+    }
+
+    fn string(&self, name: &str) -> Option<String> {
+        self.attribute(name)?
+            .downcast::<CFString>()
+            .map(|s| s.to_string())
+    }
+
+    fn children(&self, name: &str) -> Vec<Element> {
+        let Some(value) = self.attribute(name) else {
+            return Vec::new();
+        };
+        if !value.instance_of::<CFArray>() {
+            return Vec::new();
+        }
+        // SAFETY: checked to be a CFArray; `value` keeps it alive meanwhile.
+        let array: CFArray =
+            unsafe { CFArray::wrap_under_get_rule(value.as_CFTypeRef() as CFArrayRef) };
+        array
+            .iter()
+            .filter(|item| !item.is_null())
+            .map(|item| {
+                // SAFETY: each array item is an AXUIElement; retain to own it.
+                Element(unsafe { CFRetain(*item) })
+            })
+            .collect()
+    }
+}
+
+/// Looks through the windows of process `pid` for a mute / unmute control.
+pub fn probe(pid: i32) -> Probe {
+    if !crate::hotkey::accessibility_granted() {
+        return Probe::default();
+    }
+    // SAFETY: creates a +1 element for the app, released by `Element`.
+    let app = Element(unsafe { AXUIElementCreateApplication(pid) });
+    // SAFETY: valid element; a short timeout keeps a busy app from blocking us.
+    unsafe { AXUIElementSetMessagingTimeout(app.0, 0.25) };
+    // Electron apps (Slack) only expose their page to Accessibility when asked.
+    let key = CFString::new("AXManualAccessibility");
+    // SAFETY: valid element, key and CFBoolean; failures are harmless.
+    unsafe {
+        AXUIElementSetAttributeValue(
+            app.0,
+            key.as_concrete_TypeRef(),
+            CFBoolean::true_value().as_CFTypeRef(),
+        )
+    };
+
+    let started = Instant::now();
+    let mut probe = Probe::default();
+    let mut stack: Vec<(Element, usize)> = app
+        .children("AXWindows")
+        .into_iter()
+        .map(|w| (w, 0))
+        .collect();
+    while let Some((element, depth)) = stack.pop() {
+        probe.nodes += 1;
+        if probe.nodes > MAX_NODES || started.elapsed() > BUDGET {
+            break;
+        }
+        let role = element.string("AXRole").unwrap_or_default();
+        if matches!(
+            role.as_str(),
+            "AXButton" | "AXCheckBox" | "AXToggle" | "AXMenuButton"
+        ) {
+            for attribute in ["AXTitle", "AXDescription", "AXHelp"] {
+                if let Some(label) = element.string(attribute)
+                    && let Some(muted) = classify(&label)
+                {
+                    probe.muted = Some(muted);
+                    probe.label = Some(label);
+                    return probe;
+                }
+            }
+        }
+        if depth < MAX_DEPTH {
+            stack.extend(
+                element
+                    .children("AXChildren")
+                    .into_iter()
+                    .map(|c| (c, depth + 1)),
+            );
+        }
+    }
+    probe
+}
+
+/// The pid of a running process by exact name (e.g. "Slack", "zoom.us").
+pub fn pid_of(process: &str) -> Option<i32> {
+    let out = std::process::Command::new("/usr/bin/pgrep")
+        .args(["-xo", process])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_mute_labels() {
+        assert_eq!(classify("Unmute mic"), Some(true));
+        assert_eq!(classify("Unmute (⌘+Shift+M)"), Some(true));
+        assert_eq!(classify("Turn on microphone"), Some(true));
+        assert_eq!(classify("Mute mic"), Some(false));
+        assert_eq!(classify("Mute audio"), Some(false));
+        assert_eq!(classify("Turn off microphone"), Some(false));
+        assert_eq!(classify("Mute"), Some(false));
+        assert_eq!(classify("Unmute"), Some(true));
+        assert_eq!(classify("Mute all participants"), None);
+        assert_eq!(classify("Mute notifications"), None);
+        assert_eq!(classify("Mute conversation"), None, "Slack's mute-a-chat menu item");
+        assert_eq!(classify("Mute channel"), None);
+        assert_eq!(classify("Unmute thread"), None);
+        assert_eq!(classify("Share screen"), None);
+        assert_eq!(classify("Community"), None);
+    }
+
+    #[test]
+    fn probing_without_permission_or_process_is_unknown() {
+        // The test runner has no Accessibility permission: always unknown, never a crash.
+        assert_eq!(probe(1).muted, None);
+        assert_eq!(pid_of("no-such-process-deskscreen"), None);
+    }
+}
