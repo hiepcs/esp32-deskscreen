@@ -16,7 +16,6 @@ pub enum Effect {
     },
     SetMicMuted(bool),
     Media(Action),
-    Shortcut(String),
     Notify {
         title: String,
         body: String,
@@ -62,7 +61,6 @@ pub struct Controller {
     config: Config,
     mic_muted: Option<bool>,
     settings: Option<DeviceSettings>,
-    dnd_on: bool,
     today: String,
     sessions_today: u32,
 }
@@ -73,7 +71,6 @@ impl Controller {
             config,
             mic_muted: None,
             settings: None,
-            dnd_on: false,
             today,
             sessions_today,
         }
@@ -232,17 +229,9 @@ impl Controller {
     }
 
     fn focus(&mut self, event: FocusEventKind, next_min: u16, out: &mut Output) {
-        let focus = &self.config.focus;
         match event {
-            FocusEventKind::FocusStart => {
-                if !self.dnd_on && !focus.dnd_on_shortcut.is_empty() {
-                    out.effects
-                        .push(Effect::Shortcut(focus.dnd_on_shortcut.clone()));
-                }
-                self.dnd_on = true;
-            }
+            FocusEventKind::FocusStart | FocusEventKind::BreakStart | FocusEventKind::Stopped => {}
             FocusEventKind::FocusEnd => {
-                self.dnd_off(out);
                 self.sessions_today += 1;
                 out.messages.push(HostMessage::FocusStats {
                     today: self.sessions_today,
@@ -253,21 +242,11 @@ impl Controller {
                     body: format!("Take a {next_min} min break."),
                 });
             }
-            FocusEventKind::BreakStart => {}
             FocusEventKind::BreakEnd => out.effects.push(Effect::Notify {
                 title: "Break over".into(),
                 body: "Back to focus.".into(),
             }),
-            FocusEventKind::Stopped => self.dnd_off(out),
         }
-    }
-
-    fn dnd_off(&mut self, out: &mut Output) {
-        let shortcut = &self.config.focus.dnd_off_shortcut;
-        if self.dnd_on && !shortcut.is_empty() {
-            out.effects.push(Effect::Shortcut(shortcut.clone()));
-        }
-        self.dnd_on = false;
     }
 
     fn save_stats(&self) -> Effect {
@@ -373,13 +352,13 @@ mod tests {
     #[test]
     fn media_and_focus_builtins_answer_immediately() {
         let mut c = controller();
-        let out = c.handle(Input::Press(5));
+        let out = c.handle(Input::Press(4));
         assert_eq!(out.effects, vec![Effect::Media(Action::Toggle)]);
         assert_eq!(
             out.messages,
-            vec![HostMessage::QaResult { index: 5, ok: true }]
+            vec![HostMessage::QaResult { index: 4, ok: true }]
         );
-        let out = c.handle(Input::Press(4));
+        let out = c.handle(Input::Press(3));
         assert!(out.effects.is_empty());
         assert_eq!(
             out.messages,
@@ -387,7 +366,7 @@ mod tests {
                 HostMessage::FocusCommand {
                     action: FocusAction::Toggle
                 },
-                HostMessage::QaResult { index: 4, ok: true }
+                HostMessage::QaResult { index: 3, ok: true }
             ]
         );
     }
@@ -417,16 +396,13 @@ mod tests {
     }
 
     #[test]
-    fn focus_cycle_toggles_dnd_counts_and_notifies() {
+    fn focus_end_counts_and_notifies() {
         let mut c = controller();
-        let out = c.handle(Input::Focus {
+        let start = c.handle(Input::Focus {
             event: FocusEventKind::FocusStart,
             next_min: 0,
         });
-        assert_eq!(
-            out.effects,
-            vec![Effect::Shortcut("deskscreen focus on".into())]
-        );
+        assert!(start.effects.is_empty() && start.messages.is_empty());
 
         let out = c.handle(Input::Focus {
             event: FocusEventKind::FocusEnd,
@@ -436,7 +412,6 @@ mod tests {
         assert_eq!(
             out.effects,
             vec![
-                Effect::Shortcut("deskscreen focus off".into()),
                 Effect::SaveStats {
                     date: "2026-12-03".into(),
                     count: 1
@@ -446,15 +421,6 @@ mod tests {
                     body: "Take a 5 min break.".into()
                 },
             ]
-        );
-
-        assert!(
-            c.handle(Input::Focus {
-                event: FocusEventKind::BreakStart,
-                next_min: 25
-            })
-            .effects
-            .is_empty()
         );
         let out = c.handle(Input::Focus {
             event: FocusEventKind::BreakEnd,
@@ -466,49 +432,13 @@ mod tests {
     }
 
     #[test]
-    fn stopping_turns_dnd_off_only_if_it_was_on() {
+    fn stopping_or_skipping_does_nothing_on_the_mac() {
         let mut c = controller();
-        assert!(
-            c.handle(Input::Focus {
-                event: FocusEventKind::Stopped,
-                next_min: 0
-            })
-            .effects
-            .is_empty()
-        );
-        c.handle(Input::Focus {
-            event: FocusEventKind::FocusStart,
-            next_min: 0,
-        });
-        let out = c.handle(Input::Focus {
-            event: FocusEventKind::Stopped,
-            next_min: 0,
-        });
-        assert_eq!(
-            out.effects,
-            vec![Effect::Shortcut("deskscreen focus off".into())]
-        );
-    }
-
-    #[test]
-    fn empty_dnd_shortcuts_are_skipped() {
-        let mut config = Config::default();
-        config.focus.dnd_on_shortcut.clear();
-        config.focus.dnd_off_shortcut.clear();
-        let mut c = Controller::new(config, "2026-12-03".into(), 0);
-        assert!(
-            c.handle(Input::Focus {
-                event: FocusEventKind::FocusStart,
-                next_min: 0
-            })
-            .effects
-            .is_empty()
-        );
-        let out = c.handle(Input::Focus {
-            event: FocusEventKind::FocusEnd,
-            next_min: 5,
-        });
-        assert!(!out.effects.iter().any(|e| matches!(e, Effect::Shortcut(_))));
+        for event in [FocusEventKind::Stopped, FocusEventKind::BreakStart] {
+            let out = c.handle(Input::Focus { event, next_min: 0 });
+            assert!(out.effects.is_empty() && out.messages.is_empty());
+        }
+        assert_eq!(c.sessions_today(), 0);
     }
 
     #[test]

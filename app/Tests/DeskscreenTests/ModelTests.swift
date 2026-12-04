@@ -11,7 +11,7 @@ private let bridgeJSON = """
   {"label":"Deploy","icon":"rocket_launch","color":"orange","type":"shell","command":"make deploy"}
 ],
 "focus":{"focus_minutes":25,"choices":[15,25,50],"short_break_minutes":5,"long_break_minutes":15,
-         "rounds_before_long_break":4,"dnd_on_shortcut":"deskscreen focus on","dnd_off_shortcut":"deskscreen focus off"}}
+         "rounds_before_long_break":4}}
 """
 
 @Test func decodesBridgeConfig() throws {
@@ -23,7 +23,6 @@ private let bridgeJSON = """
     #expect(config.actions[3].kind == .shell(command: "make deploy"))
     #expect(config.actions[3].color == .orange)
     #expect(config.focus.roundsBeforeLongBreak == 4)
-    #expect(config.focus.dndOffShortcut == "deskscreen focus off")
 }
 
 @Test func encodesTheBridgeShape() throws {
@@ -32,7 +31,7 @@ private let bridgeJSON = """
     let object = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
     let focus = try #require(object["focus"] as? [String: Any])
     #expect(focus["rounds_before_long_break"] as? Int == 4)
-    #expect(focus["dnd_on_shortcut"] as? String == "deskscreen focus on")
+    #expect(focus["dnd_on_shortcut"] == nil)
     let first = try #require((object["actions"] as? [[String: Any]])?.first)
     #expect(first["type"] as? String == "builtin")
     #expect(first["builtin"] as? String == "mic_mute")
@@ -77,4 +76,30 @@ private let bridgeJSON = """
 @Test func clientReportsNotRunningWithoutASocket() {
     let client = BridgeClient(socketPath: "/tmp/deskscreen-no-such-socket")
     #expect(throws: BridgeError.self) { try client.status() }
+}
+
+@Test func appNamesAndLabels() {
+    let app = URL(fileURLWithPath: "/Applications/Visual Studio Code.app")
+    #expect(AppPicker.name(of: app) == "Visual Studio Code")
+    #expect(AppPicker.label(for: app) == "Visual Studio Co")  // 16 characters
+    #expect(AppPicker.app(at: "/Applications/Safari.app")?.lastPathComponent == "Safari.app")
+    #expect(AppPicker.app(at: "Safari")?.path == "/Applications/Safari.app")
+    #expect(AppPicker.app(at: "Calculator")?.path == "/System/Applications/Calculator.app")
+    #expect(AppPicker.app(at: "No Such App") == nil)
+    #expect(AppPicker.app(at: "~/Downloads") == nil)
+    #expect(AppPicker.app(at: "https://example.com") == nil)
+}
+
+@Test func choosingAnAppRenamesOnlyDefaultLabels() {
+    let safari = URL(fileURLWithPath: "/Applications/Safari.app")
+    var fresh = QuickAction(label: "New", icon: "apps", color: .gray, kind: .open(target: ""))
+    fresh.open(safari)
+    #expect(fresh.label == "Safari")
+    #expect(fresh.kind == .open(target: "/Applications/Safari.app"))
+
+    var named = QuickAction(label: "Browse", icon: "language", color: .gray, kind: .open(target: ""))
+    named.open(safari)
+    #expect(named.label == "Browse")
+
+    #expect(QuickAction.opening(safari).label == "Safari")
 }

@@ -130,17 +130,16 @@ impl Color {
     }
 }
 
+/// Unknown keys are ignored here so older files (which had Do Not Disturb
+/// shortcut names) still load; saving drops them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Focus {
     pub focus_minutes: u16,
     pub choices: Vec<u16>,
     pub short_break_minutes: u16,
     pub long_break_minutes: u16,
     pub rounds_before_long_break: u8,
-    /// Shortcut names run at focus start / end. Skipped if they don't exist.
-    pub dnd_on_shortcut: String,
-    pub dnd_off_shortcut: String,
 }
 
 impl Default for Focus {
@@ -151,8 +150,6 @@ impl Default for Focus {
             short_break_minutes: 5,
             long_break_minutes: 15,
             rounds_before_long_break: 4,
-            dnd_on_shortcut: "deskscreen focus on".into(),
-            dnd_off_shortcut: "deskscreen focus off".into(),
         }
     }
 }
@@ -182,14 +179,6 @@ impl Default for Config {
         Self {
             actions: vec![
                 builtin("Mic", "mic", Builtin::MicMute),
-                QuickAction {
-                    label: "Do Not Disturb".into(),
-                    icon: "do_not_disturb_on".into(),
-                    color: Color::Purple,
-                    kind: ActionKind::Shortcut {
-                        name: "deskscreen dnd toggle".into(),
-                    },
-                },
                 builtin("Lock", "lock", Builtin::LockScreen),
                 builtin("Display off", "bedtime", Builtin::DisplaySleep),
                 QuickAction {
@@ -197,6 +186,7 @@ impl Default for Config {
                     ..builtin("Focus", "target", Builtin::FocusToggle)
                 },
                 builtin("Play / Pause", "play_arrow", Builtin::PlayPause),
+                builtin("Next track", "skip_next", Builtin::NextTrack),
                 open("Octave", "music_note", Color::Pink, "Octave"),
                 open("Slack", "chat", Color::Purple, "Slack"),
                 open("Outlook", "mail", Color::Blue, "Microsoft Outlook"),
@@ -410,6 +400,16 @@ mod tests {
     }
 
     #[test]
+    fn older_files_with_dnd_shortcuts_still_load() {
+        let config = Config::parse(
+            "[focus]\nfocus_minutes = 30\ndnd_on_shortcut = \"x\"\ndnd_off_shortcut = \"y\"\n",
+        )
+        .unwrap();
+        assert_eq!(config.focus.focus_minutes, 30);
+        assert!(!config.to_toml().contains("dnd"));
+    }
+
+    #[test]
     fn builds_device_buttons() {
         let buttons = Config::default().qa_buttons();
         assert_eq!(buttons[0].icon, "\u{e31d}");
@@ -417,7 +417,7 @@ mod tests {
         assert_eq!(buttons[0].icon_active, "\u{e02b}");
         assert_eq!(buttons[2].icon_active, "");
         assert!(!buttons[2].toggle);
-        assert_eq!(buttons[4].color, Color::Red.rgb());
+        assert_eq!(buttons[3].color, Color::Red.rgb());
     }
 
     #[test]

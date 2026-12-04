@@ -76,8 +76,7 @@ parse and re-encode each one.
 ## Focus timer ownership
 
 The device runs the timer, so it keeps going while the Mac is away. The Mac
-reacts to `focus.event`: it runs the Do Not Disturb shortcuts, sends
-notifications and counts sessions per day (`stats.json`), sending the count back
+reacts to `focus.event`: it sends notifications and counts sessions per day (`stats.json`), sending the count back
 as `focus.stats`.
 
 ## Deskscreen.app socket API

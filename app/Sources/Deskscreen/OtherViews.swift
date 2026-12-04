@@ -23,21 +23,6 @@ struct FocusView: View {
                     }
                 }
                 Section {
-                    TextField("Turn on", text: focusBinding(\.dndOnShortcut))
-                    TextField("Turn off", text: focusBinding(\.dndOffShortcut))
-                } header: {
-                    Text("Do Not Disturb during focus")
-                } footer: {
-                    Text("""
-                    macOS has no command for Focus, so the bridge runs these Shortcuts. \
-                    In the Shortcuts app create one named “\(store.config?.focus.dndOnShortcut ?? "")” \
-                    with the action Set Focus → Do Not Disturb → On, and one named \
-                    “\(store.config?.focus.dndOffShortcut ?? "")” with Turn Off. \
-                    If they don't exist the timer still works. Leave a name empty to skip it.
-                    """)
-                    .foregroundStyle(.secondary)
-                }
-                Section {
                     LabeledContent("Focus sessions today", value: "\(store.status?.focusSessionsToday ?? 0)")
                 }
             }

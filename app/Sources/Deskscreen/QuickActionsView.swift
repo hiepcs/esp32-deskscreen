@@ -3,8 +3,12 @@ import UniformTypeIdentifiers
 
 struct QuickActionsView: View {
     @EnvironmentObject private var store: Store
-    @StateObject private var selection = Local<Int?>(0)
+    @StateObject private var selection: Local<Int?>
     private var selected: Int? { selection.value }
+
+    init(initialSelection: Int? = 0) {
+        _selection = StateObject(wrappedValue: Local(initialSelection))
+    }
 
     var body: some View {
         if store.config == nil {
@@ -73,7 +77,16 @@ struct ActionGrid: View {
                             return true
                         }
                 } else if index == actions.count {
-                    AddTile().onTapGesture { add() }
+                    Menu {
+                        Button("App…") { addApp() }
+                        Button("Other action") { add() }
+                    } label: {
+                        AddTile()
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
                 } else {
                     Color.clear.frame(width: ActionTile.size.width, height: ActionTile.size.height)
                 }
@@ -90,6 +103,13 @@ struct ActionGrid: View {
         actions.insert(action, at: to)
         store.config?.actions = actions
         selected = to
+    }
+
+    private func addApp() {
+        guard let count = store.config?.actions.count, count < 9,
+              let app = AppPicker.choose() else { return }
+        store.config?.actions.append(.opening(app))
+        selected = count
     }
 
     private func add() {
@@ -205,8 +225,20 @@ struct ActionEditor: View {
             Text("The exact name of a shortcut in the Shortcuts app.")
                 .font(.caption).foregroundStyle(.secondary)
         case .open(let target):
-            TextField("App, path or URL", text: Binding { target } set: { action.kind = .open(target: $0) })
-            Text("An app name (Slack), a path (~/Downloads) or a URL (https://…).")
+            LabeledContent("App") {
+                HStack(spacing: 8) {
+                    if let app = AppPicker.app(at: target) {
+                        Image(nsImage: AppPicker.icon(for: app))
+                            .resizable().frame(width: 22, height: 22)
+                        Text(AppPicker.name(of: app))
+                    }
+                    Button("Choose App…") {
+                        if let app = AppPicker.choose() { action.open(app) }
+                    }
+                }
+            }
+            TextField("Or a name, path or URL", text: Binding { target } set: { action.kind = .open(target: $0) })
+            Text("An app picked above, an app name (Slack), a folder (~/Downloads) or a URL (https://…).")
                 .font(.caption).foregroundStyle(.secondary)
         case .shell(let command):
             TextField("Command", text: Binding { command } set: { action.kind = .shell(command: $0) },

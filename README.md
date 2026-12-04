@@ -5,20 +5,21 @@ The screen is a set of pages you swipe between:
 
 - **Music**: what's playing on the Mac (Octave, Music, Spotify, a browser…),
   with album art, progress, previous / play-pause / next and system volume.
-- **Quick actions**: a 3×3 grid of buttons that act on the Mac: mic mute (shows
-  state), lock, display sleep, play/pause, focus timer, a Shortcut, opening an
-  app or URL, or a shell command. ✓ / ✗ shows whether it worked.
+- **Quick actions**: a 3×3 grid of buttons that act on the Mac: open an app
+  (pick it in the app), a URL or folder, mic mute (shows state), lock, display
+  sleep, play/pause, next track, the focus timer, a Shortcut, or a shell
+  command. ✓ / ✗ shows whether it worked.
 - **Focus**: a Pomodoro timer (25/5, a long break after 4 rounds, 15/25/50
-  choices) that runs on the screen. The Mac turns Do Not Disturb on and off,
-  notifies you when a session ends and counts sessions per day.
+  choices) that runs on the screen. The Mac notifies you when a session or a
+  break ends and counts sessions per day.
 - **Settings**: flip the screen 180°, choose how to change pages and which
   conditions turn the screen off, and open the config app on the Mac. Saved on
   the board.
 
 **Deskscreen.app** (in `~/Applications`) configures it all: the button grid
-(icons, labels, colours, what they run, drag to reorder), timer lengths and
-Do Not Disturb shortcuts, the screen settings, and the bridge's status. Changes
-reach the screen immediately.
+(icons, labels, colours, what they run, drag to reorder; **+** → *App…* picks
+an app from /Applications), timer lengths, the screen settings, and the
+bridge's status. Changes reach the screen immediately.
 
 ```
 firmware/   ESP32 firmware (PlatformIO, LVGL 8.4): page shell and pages
@@ -46,17 +47,6 @@ app/build.sh                                  # Deskscreen.app → ~/Application
 
 Deskscreen.app bundles the bridge too: on a fresh Mac its **Start bridge**
 button installs the LaunchAgent.
-
-### Do Not Disturb shortcuts (optional)
-
-macOS has no command for Focus modes, so the bridge runs Shortcuts. In the
-Shortcuts app create:
-
-- **deskscreen focus on**: *Set Focus* → Do Not Disturb → On (run at focus start)
-- **deskscreen focus off**: *Set Focus* → Do Not Disturb → Off (run at focus end/stop)
-- **deskscreen dnd toggle**: *Set Focus* → Do Not Disturb → Toggle (the default DND button)
-
-Missing shortcuts are skipped and logged. Names can be changed in the app.
 
 Logs: `~/Library/Logs/deskscreen/bridge.log`. Remove with
 `deskscreen-bridge uninstall`.

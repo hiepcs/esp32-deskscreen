@@ -14,8 +14,6 @@ struct Focus: Codable, Equatable {
     var shortBreakMinutes: Int
     var longBreakMinutes: Int
     var roundsBeforeLongBreak: Int
-    var dndOnShortcut: String
-    var dndOffShortcut: String
 }
 
 enum Builtin: String, Codable, CaseIterable, Identifiable {

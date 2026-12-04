@@ -241,9 +241,6 @@ fn run_effects(
                             log!("could not change the microphone level");
                         }
                     }
-                    Effect::Shortcut(name) => {
-                        effects::run_shortcut(&name);
-                    }
                     Effect::Notify { title, body } => effects::notify(&title, &body),
                     Effect::OpenConfigApp => effects::open_config_app(),
                     Effect::Media(_) | Effect::SaveStats { .. } => unreachable!(),
