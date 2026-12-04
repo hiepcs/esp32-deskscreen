@@ -38,30 +38,53 @@ protocol/   newline-JSON serial protocol + socket API + shared fixtures
 docs/       hardware notes and qualification records
 ```
 
-## Requirements
-
-- `brew install media-control`. Reads Now Playing (art included) and sends
-  play/next/prev; macOS 15.4+ no longer lets ordinary apps do this.
-- Rust 1.85+, PlatformIO (`pio`), Xcode Command Line Tools (Swift 6) for the app.
-
 ## Install
 
+You need the screen (Guition ESP32-S3-4848S040) on a **data** USB cable and a Mac.
+
 ```sh
-cd firmware && pio run -e deskscreen -t upload --upload-port /dev/cu.usbserial-XXXX
-cd .. && scripts/install.sh   # signs + installs the bridge (LaunchAgent) and Deskscreen.app
+git clone https://github.com/hiepcs/esp32-deskscreen.git
+cd esp32-deskscreen
+scripts/setup.sh
 ```
 
-`scripts/install.sh` creates a local code-signing certificate once
-(`scripts/signing.sh setup`). With it, macOS keeps the bridge's
-**Accessibility** permission (needed for hotkey buttons) across updates. Grant it
-once: Deskscreen.app → Status → *Grant Accessibility…*, then switch on
-**deskscreen-bridge** in System Settings → Privacy & Security → Accessibility.
+`scripts/setup.sh` does everything:
 
-Deskscreen.app bundles the bridge too: on a fresh Mac its **Start bridge**
-button installs the LaunchAgent.
+1. **Checks the tools** (`scripts/check.sh`) and tells you how to install any
+   that are missing: Homebrew, `media-control` (`brew install media-control`),
+   Xcode Command Line Tools, Rust, PlatformIO, Python 3, and optionally Pillow
+   for the app icon.
+2. **Flashes the screen** (`scripts/flash.sh`): finds its USB port by itself and
+   pauses the bridge while flashing (the bridge keeps the port open). About a
+   minute; skipped if no screen is plugged in.
+3. **Installs the Mac side** (`scripts/install.sh`): builds, signs and installs
+   `deskscreen-bridge` as a login service, and **Deskscreen.app** into
+   `~/Applications`.
 
-Logs: `~/Library/Logs/deskscreen/bridge.log`. Remove with
-`deskscreen-bridge uninstall`.
+Then open **Deskscreen** (Spotlight or `~/Applications`) to set up your buttons.
+For hotkey buttons, grant Accessibility once: Deskscreen → Status →
+*Grant Accessibility…*, then switch on **deskscreen-bridge** in System Settings →
+Privacy & Security → Accessibility. The bridge is signed with a local
+certificate (made once by `scripts/signing.sh setup`), so the permission
+survives updates.
+
+### Updating
+
+```sh
+git pull
+scripts/flash.sh      # only if firmware/ changed
+scripts/install.sh    # bridge + app (a running Deskscreen.app is restarted)
+```
+
+### Uninstalling
+
+```sh
+scripts/uninstall.sh          # bridge + app; keeps your configuration
+scripts/uninstall.sh --all    # also config, images, stats and logs
+```
+
+Logs: `~/Library/Logs/deskscreen/bridge.log`. Configuration:
+`~/Library/Application Support/deskscreen/config.toml`.
 
 ## Behaviour
 
@@ -81,9 +104,8 @@ Logs: `~/Library/Logs/deskscreen/bridge.log`. Remove with
 
 ## Development
 
-Configuration lives in `~/Library/Application Support/deskscreen/config.toml`
-(edited by the app; hand edits are picked up within 2 s). Focus session
-counts are in `stats.json` next to it.
+`config.toml` is edited by the app; hand edits are picked up within 2 s. Focus
+session counts are in `stats.json` and custom button images in `images/` next to it.
 
 ```sh
 cargo test                      # bridge: protocol, session, controller, config, socket, art…

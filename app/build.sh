@@ -16,7 +16,8 @@ cp Resources/Info.plist "$APP/Contents/"
 cp "$ROOT/assets/icons/icons.tsv" "$ROOT/assets/icons/MaterialSymbolsSubset.ttf" "$ROOT/assets/keys.tsv" \
   "$APP/Contents/Resources/"
 cp "$ROOT/target/release/deskscreen-bridge" "$APP/Contents/Resources/"
-python3 Resources/make_icon.py "$APP/Contents/Resources/AppIcon.icns"
+python3 Resources/make_icon.py "$APP/Contents/Resources/AppIcon.icns" \
+  || echo "note: no app icon (needs Pillow: python3 -m pip install pillow)"
 
 # A stable signature keeps macOS privacy permissions across rebuilds.
 "$ROOT/scripts/signing.sh" sign "$APP/Contents/Resources/deskscreen-bridge" dev.buihie.deskscreen.bridge
