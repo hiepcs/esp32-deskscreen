@@ -22,7 +22,15 @@ python3 Resources/make_icon.py "$APP/Contents/Resources/AppIcon.icns"
 "$ROOT/scripts/signing.sh" sign "$APP/Contents/Resources/deskscreen-bridge" dev.buihie.deskscreen.bridge
 "$ROOT/scripts/signing.sh" sign "$APP" dev.buihie.deskscreen.config
 
+# A running copy would keep the old code: quit it, install, reopen it.
+was_running=false
+if pgrep -x Deskscreen >/dev/null; then
+  was_running=true
+  pkill -x Deskscreen || true
+  sleep 1
+fi
 mkdir -p ~/Applications
 rm -rf ~/Applications/Deskscreen.app
 cp -R "$APP" ~/Applications/
 echo "installed ~/Applications/Deskscreen.app"
+if $was_running; then open ~/Applications/Deskscreen.app; echo "reopened it"; fi
