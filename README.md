@@ -1,17 +1,19 @@
 # deskscreen
 
 A desk display for the Mac, on a Guition ESP32-S3-4848S040 (4", 480×480, touch).
-The screen is a set of pages you swipe between:
+The screen is a set of pages you swipe between, in this order (change it in
+`kPages` in `firmware/src/main.cpp`):
 
-- **Music**: what's playing on the Mac (Octave, Music, Spotify, a browser…),
-  with album art, progress, previous / play-pause / next and system volume.
 - **Quick actions**: a 3×3 grid of buttons that act on the Mac: open an app
   (pick it in the app; the button can show the app's real icon), a URL or folder, mic mute (shows state), lock, display
-  sleep, play/pause, next track, the focus timer, a Shortcut, or a shell
-  command. ✓ / ✗ shows whether it worked.
+  sleep, play/pause (shows ⏸ while playing), next track, the focus timer
+  (jumps to the Focus page), a Shortcut, or a shell command. ✓ / ✗ shows
+  whether it worked.
 - **Focus**: a Pomodoro timer (25/5, a long break after 4 rounds, 15/25/50
   choices) that runs on the screen. The Mac notifies you when a session or a
   break ends and counts sessions per day.
+- **Music**: what's playing on the Mac (Octave, Music, Spotify, a browser…),
+  with album art, progress, previous / play-pause / next and system volume.
 - **Settings**: flip the screen 180°, choose how to change pages and which
   conditions turn the screen off, and open the config app on the Mac. Saved on
   the board.

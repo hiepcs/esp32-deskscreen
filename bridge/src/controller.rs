@@ -57,6 +57,8 @@ pub enum Input {
     AppOpen,
     ConfigChanged(Config),
     SetSettings(SettingsPatch),
+    /// Whether something is playing (from the Now Playing session).
+    Playing(bool),
     /// The Mac's local date changed (or was read for the first time).
     Today(String),
     /// Outcome of `Effect::RenderIcon`: the JPEG, or `None` if it isn't an app.
@@ -75,6 +77,7 @@ pub struct Output {
 pub struct Controller {
     config: Config,
     mic_muted: Option<bool>,
+    playing: Option<bool>,
     settings: Option<DeviceSettings>,
     today: String,
     sessions_today: u32,
@@ -88,6 +91,7 @@ impl Controller {
         Self {
             config,
             mic_muted: None,
+            playing: None,
             settings: None,
             today,
             sessions_today,
@@ -132,7 +136,13 @@ impl Controller {
             Input::MicMuted(muted) => {
                 if self.mic_muted != Some(muted) {
                     self.mic_muted = Some(muted);
-                    self.push_mic_state(&mut out);
+                    self.push_toggle_states(&mut out);
+                }
+            }
+            Input::Playing(playing) => {
+                if self.playing != Some(playing) {
+                    self.playing = Some(playing);
+                    self.push_toggle_states(&mut out);
                 }
             }
             Input::Focus { event, next_min } => self.focus(event, next_min, &mut out),
@@ -177,7 +187,7 @@ impl Controller {
         out.messages.push(HostMessage::QaLayout {
             buttons: self.config.qa_buttons(),
         });
-        self.push_mic_state(out);
+        self.push_toggle_states(out);
         for (index, id, target, color) in self.config.app_icons() {
             if let Some(jpeg) = self.icons.get(&id) {
                 out.messages.push(icon_message(index, id, jpeg));
@@ -201,17 +211,22 @@ impl Controller {
         self.icons.insert(id, jpeg);
     }
 
-    fn push_mic_state(&self, out: &mut Output) {
-        let Some(muted) = self.mic_muted else { return };
+    /// `qa.state` for every toggle whose state is known.
+    fn push_toggle_states(&self, out: &mut Output) {
         for (index, action) in self.config.actions.iter().enumerate() {
-            if action.kind
-                == (ActionKind::Builtin {
+            let active = match action.kind {
+                ActionKind::Builtin {
                     builtin: Builtin::MicMute,
-                })
-            {
+                } => self.mic_muted,
+                ActionKind::Builtin {
+                    builtin: Builtin::PlayPause,
+                } => self.playing,
+                _ => None,
+            };
+            if let Some(active) = active {
                 out.messages.push(HostMessage::QaState {
                     index: index as u8,
-                    active: muted,
+                    active,
                 });
             }
         }
@@ -231,7 +246,7 @@ impl Controller {
                     out.effects.push(Effect::SetMicMuted(muted));
                     // Show it now; the poller confirms (or corrects) shortly.
                     self.mic_muted = Some(muted);
-                    self.push_mic_state(out);
+                    self.push_toggle_states(out);
                 }
                 Builtin::FocusToggle => {
                     out.messages.push(HostMessage::FocusCommand {
@@ -241,7 +256,9 @@ impl Controller {
                 }
                 Builtin::PlayPause => {
                     out.effects.push(Effect::Media(Action::Toggle));
-                    ok(out);
+                    // Flip now; the next Now Playing update confirms or corrects it.
+                    self.playing = Some(!self.playing.unwrap_or(false));
+                    self.push_toggle_states(out);
                 }
                 Builtin::NextTrack => {
                     out.effects.push(Effect::Media(Action::Next));
@@ -403,14 +420,8 @@ mod tests {
     }
 
     #[test]
-    fn media_and_focus_builtins_answer_immediately() {
+    fn focus_builtin_answers_immediately() {
         let mut c = controller();
-        let out = c.handle(Input::Press(4));
-        assert_eq!(out.effects, vec![Effect::Media(Action::Toggle)]);
-        assert_eq!(
-            out.messages,
-            vec![HostMessage::QaResult { index: 4, ok: true }]
-        );
         let out = c.handle(Input::Press(3));
         assert!(out.effects.is_empty());
         assert_eq!(
@@ -422,6 +433,67 @@ mod tests {
                 HostMessage::QaResult { index: 3, ok: true }
             ]
         );
+    }
+
+    #[test]
+    fn play_pause_follows_playback_and_flips_on_press() {
+        let mut c = controller();
+        // Unknown until the Now Playing session reports.
+        let out = c.handle(Input::DeviceReady);
+        assert!(
+            !out.messages
+                .iter()
+                .any(|m| matches!(m, HostMessage::QaState { index: 4, .. }))
+        );
+
+        let out = c.handle(Input::Playing(true));
+        assert_eq!(
+            out.messages,
+            vec![HostMessage::QaState {
+                index: 4,
+                active: true
+            }]
+        );
+        assert!(
+            c.handle(Input::Playing(true)).messages.is_empty(),
+            "only on change"
+        );
+
+        let out = c.handle(Input::Press(4));
+        assert_eq!(out.effects, vec![Effect::Media(Action::Toggle)]);
+        assert_eq!(
+            out.messages,
+            vec![HostMessage::QaState {
+                index: 4,
+                active: false
+            }]
+        );
+        // A toggle never flashes a result.
+        assert!(
+            c.handle(Input::ActionDone { index: 4, ok: true })
+                .messages
+                .is_empty()
+        );
+        // Now Playing confirms the pause: nothing more to send.
+        assert!(c.handle(Input::Playing(false)).messages.is_empty());
+
+        let out = c.handle(Input::DeviceReady);
+        assert!(out.messages.contains(&HostMessage::QaState {
+            index: 4,
+            active: false
+        }));
+    }
+
+    #[test]
+    fn play_pause_layout_shows_pause_while_playing_without_turning_red() {
+        let buttons = Config::default().qa_buttons();
+        assert!(buttons[4].toggle);
+        assert_eq!(
+            buttons[4].icon_active,
+            crate::config::icons()["pause"].to_string()
+        );
+        assert_eq!(buttons[4].active_color, 0);
+        assert_eq!(buttons[0].active_color, 0xE5484D, "mic still turns red");
     }
 
     #[test]

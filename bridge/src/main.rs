@@ -13,7 +13,7 @@ use deskscreen_bridge::ipc::{self, Call};
 use deskscreen_bridge::now_playing::StreamLine;
 use deskscreen_bridge::outbox::{AckKey, Notice, Outbox};
 use deskscreen_bridge::protocol::{
-    Action, DeviceEvent, DeviceMessage, HostMessage, decode_device, encode_host,
+    Action, DeviceEvent, DeviceMessage, HostMessage, PlaybackState, decode_device, encode_host,
 };
 use deskscreen_bridge::serial::{self, LineReader, ReadOutcome};
 use deskscreen_bridge::session::{Clock, Environment, Input, Session};
@@ -519,6 +519,15 @@ fn event_loop(
                 control_input = input;
             }
             Some(_) | None => {}
+        }
+        // The Play/Pause button follows the Music page's playback state.
+        let playing = outgoing.iter().rev().find_map(|message| match message {
+            HostMessage::Track(track) => Some(track.state == PlaybackState::Playing),
+            _ => None,
+        });
+        if let Some(playing) = playing {
+            let out = controller.handle(controller::Input::Playing(playing));
+            outgoing.extend(out.messages);
         }
         if let Some(input) = control_input {
             let out = controller.handle(input);

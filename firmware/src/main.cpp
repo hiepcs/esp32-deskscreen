@@ -226,14 +226,18 @@ void build_focus_page(lv_obj_t* tile);
 void build_settings_page(lv_obj_t* tile);
 
 struct Page {
-  const char* id;
+  const char* id;    // saved as the last-open page
+  const char* name;  // page picker label
+  const char* icon;  // Material Symbols glyph for the tab bar and picker
   void (*build)(lv_obj_t* tile);
 };
-// Add pages here; each becomes one horizontal tile, in this order.
-constexpr std::array<Page, 4> kPages{{{"music", build_music_page},
-                                      {"actions", build_actions_page},
-                                      {"focus", build_focus_page},
-                                      {"settings", build_settings_page}}};
+// Add or reorder pages here: tiles, tabs, dots and the picker follow this order.
+constexpr std::array<Page, 4> kPages{{
+    {"actions", "Quick actions", "\xEE\xA6\xB0", build_actions_page},  // grid_view
+    {"focus", "Focus", "\xEE\x90\xA5", build_focus_page},              // timer
+    {"music", "Music", "\xEE\x90\x85", build_music_page},              // music_note
+    {"settings", "Settings", "\xEE\xA2\xB8", build_settings_page},     // settings
+}};
 std::array<lv_obj_t*, kPages.size()> tiles{};
 
 // ---- Serial out ------------------------------------------------------------
@@ -776,6 +780,7 @@ struct ActionSlot {
   lv_obj_t* label = nullptr;
   lv_obj_t* flash = nullptr;
   uint32_t color = 0;
+  uint32_t active_color = 0;  // background while active; 0 = keep `color`
   std::string glyph;
   std::string glyph_active;
   // App icon: shown while `icon_id` (from the layout) matches the decoded one.
@@ -796,7 +801,8 @@ constexpr int kAppIconSize = 64;
 
 void style_action_slot(ActionSlot& slot) {
   const bool on = slot.toggle && slot.active;
-  lv_obj_set_style_bg_color(slot.button, lv_color_hex(on ? kNeg : slot.color), 0);
+  const uint32_t bg = on && slot.active_color != 0 ? slot.active_color : slot.color;
+  lv_obj_set_style_bg_color(slot.button, lv_color_hex(bg), 0);
   const std::string& glyph =
       on && !slot.glyph_active.empty() ? slot.glyph_active : slot.glyph;
   set_text_if_changed(slot.icon, glyph.c_str());
@@ -893,6 +899,7 @@ void apply_actions_layout(JsonArrayConst buttons) {
     slot.glyph = button["icon"] | "";
     slot.glyph_active = button["icon_active"] | "";
     slot.icon_id = button["icon_id"] | 0u;
+    slot.active_color = button["active_color"] | 0u;
     lv_label_set_text(slot.label, button["label"] | "");
     slot.color = button["color"] | kSurface;
     slot.toggle = button["toggle"] | false;
@@ -1264,8 +1271,12 @@ void apply_focus_config(JsonObjectConst message) {
   render_focus();
 }
 
+void go_to_page_id(const char* id);
+
+// focus.cmd comes from the Quick actions Focus button: act, then show the timer.
 void apply_focus_command(JsonObjectConst message) {
   const char* action = message["action"] | "";
+  go_to_page_id("focus");
   if (strcmp(action, "toggle") == 0) {
     handle_focus_events(focus_timer.toggle(millis()));
   } else if (strcmp(action, "stop") == 0) {
@@ -1432,12 +1443,6 @@ void build_settings_page(lv_obj_t* tile) {
 // hold-for-picker overlay; the last three are settings.
 constexpr int kTabBarH = 44;
 constexpr int kDotsH = 24;
-// Tab icons (Material Symbols): music_note, grid_view, timer, settings.
-constexpr std::array<const char*, 4> kPageIcons{
-    "\xEE\x90\x85", "\xEE\xA6\xB0", "\xEE\x90\xA5", "\xEE\xA2\xB8"};
-constexpr std::array<const char*, 4> kPageNames{"Music", "Quick actions", "Focus",
-                                                "Settings"};
-static_assert(kPageIcons.size() == kPages.size(), "one icon per page");
 
 size_t current_page = 0;
 lv_obj_t* tab_bar = nullptr;
@@ -1490,6 +1495,12 @@ void go_to_page(size_t index, bool animate = true) {
 }
 
 String saved_page;
+
+void go_to_page_id(const char* id) {
+  for (size_t i = 0; i < kPages.size(); ++i) {
+    if (strcmp(kPages[i].id, id) == 0 && i != current_page) go_to_page(i);
+  }
+}
 
 // Flash writes stall the UART interrupt long enough to drop incoming bytes at
 // 1 Mbaud, so only write when the page really changed.
@@ -1550,7 +1561,7 @@ void build_nav() {
     lv_obj_add_event_cb(tab, on_nav_target, LV_EVENT_CLICKED,
                         reinterpret_cast<void*>(static_cast<uintptr_t>(i)));
     lv_obj_set_style_bg_color(tab, lv_color_hex(kSurface), 0);
-    tab_icons[i] = make_label(tab, &font_icons_24, kMuted, kPageIcons[i]);
+    tab_icons[i] = make_label(tab, &font_icons_24, kMuted, kPages[i].icon);
     lv_obj_center(tab_icons[i]);
   }
 
@@ -1594,9 +1605,9 @@ void build_nav() {
     lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(button, on_picker_target, LV_EVENT_CLICKED,
                         reinterpret_cast<void*>(static_cast<uintptr_t>(i)));
-    lv_obj_t* icon = make_label(button, &font_icons_44, kInk, kPageIcons[i]);
+    lv_obj_t* icon = make_label(button, &font_icons_44, kInk, kPages[i].icon);
     lv_obj_align(icon, LV_ALIGN_CENTER, 0, -18);
-    lv_obj_t* name = make_label(button, &font_body_18, kInk, kPageNames[i]);
+    lv_obj_t* name = make_label(button, &font_body_18, kInk, kPages[i].name);
     lv_obj_align(name, LV_ALIGN_CENTER, 0, 36);
   }
   lv_obj_add_flag(picker, LV_OBJ_FLAG_HIDDEN);

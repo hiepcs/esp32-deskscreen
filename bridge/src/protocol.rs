@@ -114,6 +114,9 @@ pub struct QaButton {
     /// Glyph shown while a toggle is active; empty = keep `icon`.
     #[serde(default)]
     pub icon_active: String,
+    /// Background while a toggle is active (0xRRGGBB); 0 = keep `color`.
+    #[serde(default)]
+    pub active_color: u32,
     /// Non-zero: show the app icon sent as `qa.icon` with this id instead of
     /// `icon` (which stays as the placeholder until it arrives).
     #[serde(default)]

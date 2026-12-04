@@ -35,13 +35,13 @@ pages can add messages without breaking older peers.
 | `np.track` | see below | Current Now Playing state. Sent on change and with every `ready`. |
 | `np.vol` | `level` (0–100 or `null`), `muted` (bool) | System output volume. `null` when the output device has no software volume. |
 | `np.art` | `id`, `len`, `ofs`, `d` | One chunk of baseline JPEG album art (≤ 96 KB total). `d` is base64 of at most 3072 raw bytes. Chunks are sent in order; the image is complete when `ofs + decoded(d).len == len`. |
-| `qa.layout` | `buttons[]`: `icon`, `icon_active`, `icon_id`, `label`, `color`, `toggle` | The Quick actions grid, ≤ 9 buttons in order. `icon` is one Material Symbols glyph (UTF-8, `assets/icons/icons.tsv`); `icon_active` replaces it while a toggle is active (may be empty); a non-zero `icon_id` means "show the `qa.icon` with this id" (the glyph is the placeholder until it arrives); `color` is 0xRRGGBB. |
+| `qa.layout` | `buttons[]`: `icon`, `icon_active`, `icon_id`, `label`, `color`, `toggle`, `active_color` | The Quick actions grid, ≤ 9 buttons in order. `icon` is one Material Symbols glyph (UTF-8, `assets/icons/icons.tsv`); `icon_active` replaces it while a toggle is active (may be empty); `active_color` replaces `color` while a toggle is active (0 = keep it); a non-zero `icon_id` means "show the `qa.icon` with this id" (the glyph is the placeholder until it arrives); `color` is 0xRRGGBB. |
 | `qa.icon` | `index`, `id`, `d` | An app icon for one button: base64 of a 64×64 baseline JPEG (≤ 3.6 KB) already composited on the button colour. Flow-controlled like art. |
-| `qa.state` | `index`, `active` | Live state of a toggle button (mic muted). |
+| `qa.state` | `index`, `active` | Live state of a toggle button: mic muted, or something playing (Play/Pause). |
 | `qa.result` | `index`, `ok` | Outcome of a non-toggle press; the device flashes ✓ / ✗. |
 | `focus.config` | `focus_min`, `choices[]`, `short_min`, `long_min`, `rounds` | Timer lengths. They apply from the next phase. |
 | `focus.stats` | `today` | Completed focus sessions today (Mac local date). |
-| `focus.cmd` | `action`: `toggle` \| `stop` | Start/pause/resume, or stop, the device's timer. |
+| `focus.cmd` | `action`: `toggle` \| `stop` | Start/pause/resume, or stop, the device's timer; the device also shows the Focus page. |
 | `settings.set` | any of the `settings` keys | Change device settings; the device persists them and answers with `settings`. |
 | `debug.snap` | — | Debug: stream the framebuffer back as 480 `debug.row` lines (~6 s). |
 | `debug.tap` | `x`, `y`, optional `ms` | Debug: a synthetic touch at screen coordinates, 120 ms unless `ms` is given. |

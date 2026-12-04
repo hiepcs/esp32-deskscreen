@@ -87,14 +87,24 @@ pub enum Builtin {
 }
 
 impl Builtin {
+    /// Toggles show live state instead of flashing ✓ / ✗.
     pub fn is_toggle(self) -> bool {
-        matches!(self, Builtin::MicMute)
+        matches!(self, Builtin::MicMute | Builtin::PlayPause)
     }
 
-    /// Icon shown while the toggle is active.
+    /// Icon shown while the toggle is active (muted / playing).
     pub fn active_icon(self) -> Option<&'static str> {
         match self {
             Builtin::MicMute => Some("mic_off"),
+            Builtin::PlayPause => Some("pause"),
+            _ => None,
+        }
+    }
+
+    /// Background while active; `None` keeps the button's own colour.
+    pub fn active_color(self) -> Option<u32> {
+        match self {
+            Builtin::MicMute => Some(0xE5484D),
             _ => None,
         }
     }
@@ -336,6 +346,10 @@ impl Config {
                 label: to_device_text(&action.label),
                 color: action.color.rgb(),
                 toggle: matches!(action.kind, ActionKind::Builtin { builtin } if builtin.is_toggle()),
+                active_color: match action.kind {
+                    ActionKind::Builtin { builtin } => builtin.active_color().unwrap_or(0),
+                    _ => 0,
+                },
                 icon_active: match action.kind {
                     ActionKind::Builtin { builtin } => builtin
                         .active_icon()
