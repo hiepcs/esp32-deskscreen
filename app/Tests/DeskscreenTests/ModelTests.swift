@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Testing
 @testable import Deskscreen
 
@@ -113,4 +114,87 @@ private let bridgeJSON = """
     #expect(glyph.icon == "language", "a chosen glyph is kept")
     #expect(QuickAction(label: "Mic", icon: QuickAction.appIcon, color: .gray,
                         kind: .builtin(.micMute)).iconApp == nil)
+}
+
+@Test func decodesTheNewKindsFromTheBridge() throws {
+    let json = """
+    {"actions":[
+      {"label":"Dev","icon":"folder","color":"blue","type":"folder","actions":[
+        {"label":"Build","icon":"bolt","color":"gray","type":"hotkey","keys":"cmd+b","app":"/Applications/Xcode.app"},
+        {"label":"Git","icon":"folder","color":"gray","type":"folder","actions":[]}
+      ]},
+      {"label":"Day","icon":"rocket_launch","color":"gray","type":"multi","steps":[
+        {"type":"open","target":"Slack"},{"type":"wait","ms":500},{"type":"hotkey","keys":"cmd+k"},
+        {"type":"builtin","builtin":"play_pause"}
+      ]},
+      {"label":"Battery","icon":"bolt","color":"gray","type":"none","live":{"command":"pmset -g batt","every_secs":30}},
+      {"label":"Cat","icon":"image:img-1.png","color":"gray","type":"none"}
+    ],
+    "focus":{"focus_minutes":25,"choices":[15,25,50],"short_break_minutes":5,"long_break_minutes":15,
+             "rounds_before_long_break":4,"on_start_shortcut":"","on_end_shortcut":""}}
+    """
+    let config = try BridgeClient.decoder.decode(Config.self, from: Data(json.utf8))
+    guard case .folder(let dev) = config.actions[0].kind else { Issue.record("folder"); return }
+    #expect(dev[0].kind == .hotkey(keys: "cmd+b", app: "/Applications/Xcode.app"))
+    #expect(config.actions[1].kind == .multi(steps: [.open(target: "Slack"), .wait(ms: 500),
+                                                     .hotkey(keys: "cmd+k", app: ""), .builtin(.playPause)]))
+    #expect(config.actions[2].live == Live(command: "pmset -g batt", everySecs: 30))
+    #expect(config.actions[2].kind == .none)
+    #expect(config.actions[3].imageFile == "img-1.png")
+
+    // Encodes back to the bridge's shape.
+    let encoded = try BridgeClient.encoder.encode(config)
+    #expect(try BridgeClient.decoder.decode(Config.self, from: encoded) == config)
+    let object = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    let battery = try #require((object["actions"] as? [[String: Any]])?[2])
+    #expect((battery["live"] as? [String: Any])?["every_secs"] as? Int == 30)
+    let step = try #require(((object["actions"] as? [[String: Any]])?[1]["steps"] as? [[String: Any]])?[2])
+    #expect(step["app"] == nil, "empty app is omitted")
+}
+
+@Test func editsNestedFolders() {
+    let leaf = QuickAction(label: "Pull", icon: "sync", color: .gray, kind: .shell(command: "git pull"))
+    let git = QuickAction(label: "Git", icon: "folder", color: .gray, kind: .folder(actions: [leaf]))
+    let dev = QuickAction(label: "Dev", icon: "folder", color: .blue, kind: .folder(actions: [git]))
+    var config = Config(actions: [dev], focus: Focus(focusMinutes: 25, choices: [25], shortBreakMinutes: 5,
+                                                     longBreakMinutes: 15, roundsBeforeLongBreak: 4,
+                                                     onStartShortcut: "", onEndShortcut: ""))
+    #expect(config.actions(at: [0, 0]).map(\.label) == ["Pull"])
+    #expect(config.folderNames([0, 0]) == ["Dev", "Git"])
+    #expect(config.actions(at: [0, 0, 0]).isEmpty, "Pull isn't a folder")
+    let push = QuickAction(label: "Push", icon: "sync", color: .gray, kind: .shell(command: "git push"))
+    config.setActions([leaf, push], at: [0, 0])
+    #expect(config.actions(at: [0, 0]).map(\.label) == ["Pull", "Push"])
+    #expect(config.actions(at: [0]).map(\.label) == ["Git"], "siblings untouched")
+}
+
+@Test func recordsAndShowsShortcuts() {
+    let keys = KeyTable.parse("a\t0x00\tA\nreturn\t0x24\t↩\nf5\t0x60\tF5\n")
+    #expect(KeyTable.shortcut(code: 0x00, modifiers: [.command, .shift], keys: keys) == "cmd+shift+a")
+    #expect(KeyTable.shortcut(code: 0x60, modifiers: [], keys: keys) == "f5")
+    #expect(KeyTable.shortcut(code: 0x7F, modifiers: [], keys: keys) == nil)
+    #expect(KeyTable.display("cmd+shift+a", keys: keys) == "⌘⇧A")
+    #expect(KeyTable.display("ctrl+option+return", keys: keys) == "⌃⌥↩")
+}
+
+@Test func emojiAndImagesBecomeSquarePNGs() throws {
+    let icon = try #require(ImageStore.save(emoji: "🚀"))
+    #expect(icon.hasPrefix(QuickAction.imagePrefix))
+    let file = String(icon.dropFirst(QuickAction.imagePrefix.count))
+    let url = ImageStore.directory.appendingPathComponent(file)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let rep = try #require(NSBitmapImageRep(data: try Data(contentsOf: url)))
+    #expect(rep.pixelsWide == 128 && rep.pixelsHigh == 128)
+    let centre = try #require(rep.colorAt(x: 64, y: 64))
+    #expect(centre.alphaComponent > 0.5, "the emoji is drawn")
+
+    // A wide picture is centre-cropped to a square.
+    let wide = NSImage(size: NSSize(width: 300, height: 100))
+    wide.lockFocus(); NSColor.red.setFill(); NSRect(x: 0, y: 0, width: 300, height: 100).fill(); wide.unlockFocus()
+    let cropped = try #require(ImageStore.save(wide))
+    let croppedURL = ImageStore.directory.appendingPathComponent(String(cropped.dropFirst(QuickAction.imagePrefix.count)))
+    defer { try? FileManager.default.removeItem(at: croppedURL) }
+    let croppedRep = try #require(NSBitmapImageRep(data: try Data(contentsOf: croppedURL)))
+    #expect(croppedRep.pixelsWide == 128 && croppedRep.pixelsHigh == 128)
+    #expect((croppedRep.colorAt(x: 2, y: 64)?.redComponent ?? 0) > 0.9, "fills edge to edge")
 }

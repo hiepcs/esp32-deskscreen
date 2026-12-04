@@ -67,6 +67,11 @@ struct BridgeClient {
         return try decode(Wrapped.self, from: call(["op": "list_shortcuts"])).shortcuts
     }
 
+    /// Asks macOS to show its Accessibility prompt for the bridge.
+    func requestAccessibility() throws {
+        _ = try call(["op": "request_accessibility"])
+    }
+
     func restart() throws {
         _ = try call(["op": "restart"])
     }

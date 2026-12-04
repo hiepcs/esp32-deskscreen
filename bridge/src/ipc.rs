@@ -31,6 +31,8 @@ pub enum Request {
     GetSettings,
     /// Names of the user's Shortcuts (for the focus hooks).
     ListShortcuts,
+    /// Show macOS's Accessibility prompt for the bridge (needed for hotkeys).
+    RequestAccessibility,
     SetSettings {
         settings: SettingsPatch,
     },

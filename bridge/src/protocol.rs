@@ -79,17 +79,30 @@ pub enum HostMessage {
     DebugTouchLog { on: bool },
     /// The Quick actions grid, in order (at most 9).
     #[serde(rename = "qa.layout")]
-    QaLayout { buttons: Vec<QaButton> },
+    /// `id` changes with every layout; presses and per-slot updates carry it
+    /// so nothing meant for an older grid lands on the new one.
+    QaLayout { id: u32, buttons: Vec<QaButton> },
     /// Live state of a toggle button (e.g. mic muted).
     #[serde(rename = "qa.state")]
-    QaState { index: u8, active: bool },
+    QaState {
+        layout: u32,
+        index: u8,
+        active: bool,
+    },
+    /// A live value button's current text.
+    #[serde(rename = "qa.value")]
+    QaValue {
+        layout: u32,
+        index: u8,
+        text: String,
+    },
     /// A button's app icon: base64 baseline JPEG, `appicon::ICON_SIZE` square.
     /// Shown only while the button's `icon_id` in the layout matches `id`.
     #[serde(rename = "qa.icon")]
     QaIcon { index: u8, id: u32, d: String },
     /// Outcome of a non-toggle button press, flashed as ✓ / ✗.
     #[serde(rename = "qa.result")]
-    QaResult { index: u8, ok: bool },
+    QaResult { layout: u32, index: u8, ok: bool },
     #[serde(rename = "focus.config")]
     FocusConfig(FocusSettings),
     /// Completed focus sessions today (Mac local date).
@@ -102,7 +115,7 @@ pub enum HostMessage {
     SettingsSet(SettingsPatch),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct QaButton {
     /// One Material Symbols glyph (UTF-8), from `assets/icons/icons.tsv`.
     pub icon: String,
@@ -117,6 +130,12 @@ pub struct QaButton {
     /// Background while a toggle is active (0xRRGGBB); 0 = keep `color`.
     #[serde(default)]
     pub active_color: u32,
+    /// Shows `qa.value` text where the icon goes.
+    #[serde(default)]
+    pub live: bool,
+    /// The folder's Back button (holding it goes to the top grid).
+    #[serde(default)]
+    pub back: bool,
     /// Non-zero: show the app icon sent as `qa.icon` with this id instead of
     /// `icon` (which stays as the placeholder until it arrives).
     #[serde(default)]
@@ -222,7 +241,15 @@ pub enum DeviceMessage {
     #[serde(rename = "debug.row")]
     DebugRow { y: u16, d: String },
     #[serde(rename = "qa.press")]
-    QaPress { index: u8 },
+    QaPress {
+        index: u8,
+        /// The `qa.layout` id the press was made on (0 = unknown).
+        #[serde(default)]
+        layout: u32,
+    },
+    /// Go to the top grid (Back held, or the Quick actions page left).
+    #[serde(rename = "qa.home")]
+    QaHome,
     /// The device processed one `qa.icon`; `ok: false` = it couldn't use it.
     #[serde(rename = "qa.icon_ack")]
     QaIconAck { index: u8, id: u32, ok: bool },
@@ -288,6 +315,7 @@ pub fn decode_device(line: &[u8]) -> DeviceEvent {
                 | "debug.row"
                 | "qa.press"
                 | "qa.icon_ack"
+                | "qa.home"
                 | "focus.event"
                 | "settings"
                 | "app.open"

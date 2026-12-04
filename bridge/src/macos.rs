@@ -75,12 +75,13 @@ fn stream_once<T>(
     Ok(())
 }
 
-pub fn send_media_command(media_control: &Path, action: Action) {
+/// `true` if media-control ran it.
+pub fn send_media_command(media_control: &Path, action: Action) -> bool {
     let argument = match action {
         Action::Toggle => "toggle-play-pause",
         Action::Next => "next-track",
         Action::Prev => "previous-track",
-        Action::VolUp | Action::VolDown => return,
+        Action::VolUp | Action::VolDown => return false,
     };
     match Command::new(media_control)
         .arg(argument)
@@ -89,9 +90,15 @@ pub fn send_media_command(media_control: &Path, action: Action) {
         .stderr(Stdio::null())
         .status()
     {
-        Ok(status) if status.success() => {}
-        Ok(status) => log!("media-control {argument} exited with {status}"),
-        Err(error) => log!("media-control {argument} failed: {error}"),
+        Ok(status) if status.success() => true,
+        Ok(status) => {
+            log!("media-control {argument} exited with {status}");
+            false
+        }
+        Err(error) => {
+            log!("media-control {argument} failed: {error}");
+            false
+        }
     }
 }
 

@@ -71,3 +71,8 @@ group
 person
 apps
 grid_view
+arrow_back
+folder_open
+keyboard_command_key
+playlist_play
+monitoring

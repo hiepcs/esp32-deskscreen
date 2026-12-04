@@ -68,14 +68,19 @@ enum ActionColor: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-enum ActionKind: Equatable {
+/// One step of a multi-action.
+enum Step: Equatable, Codable, Identifiable {
     case builtin(Builtin)
     case shortcut(name: String)
     case open(target: String)
     case shell(command: String)
+    case hotkey(keys: String, app: String)
+    case wait(ms: Int)
+
+    var id: String { "\(self)" }
 
     enum Tag: String, CaseIterable, Identifiable {
-        case builtin, shortcut, open, shell
+        case builtin, shortcut, open, shell, hotkey, wait
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -83,6 +88,8 @@ enum ActionKind: Equatable {
             case .shortcut: "Shortcut"
             case .open: "Open app / URL"
             case .shell: "Shell command"
+            case .hotkey: "Hotkey"
+            case .wait: "Wait"
             }
         }
     }
@@ -93,6 +100,91 @@ enum ActionKind: Equatable {
         case .shortcut: .shortcut
         case .open: .open
         case .shell: .shell
+        case .hotkey: .hotkey
+        case .wait: .wait
+        }
+    }
+
+    static func empty(_ tag: Tag) -> Step {
+        switch tag {
+        case .builtin: .builtin(.playPause)
+        case .shortcut: .shortcut(name: "")
+        case .open: .open(target: "")
+        case .shell: .shell(command: "")
+        case .hotkey: .hotkey(keys: "", app: "")
+        case .wait: .wait(ms: 500)
+        }
+    }
+
+    enum CodingKeys: String, CodingKey { case type, builtin, name, target, command, keys, app, ms }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        switch try c.decode(String.self, forKey: .type) {
+        case "builtin": self = .builtin(try c.decode(Builtin.self, forKey: .builtin))
+        case "shortcut": self = .shortcut(name: try c.decode(String.self, forKey: .name))
+        case "open": self = .open(target: try c.decode(String.self, forKey: .target))
+        case "shell": self = .shell(command: try c.decode(String.self, forKey: .command))
+        case "hotkey": self = .hotkey(keys: try c.decode(String.self, forKey: .keys),
+                                      app: try c.decodeIfPresent(String.self, forKey: .app) ?? "")
+        case "wait": self = .wait(ms: try c.decode(Int.self, forKey: .ms))
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "unknown step \(other)")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .builtin(let b): try c.encode("builtin", forKey: .type); try c.encode(b, forKey: .builtin)
+        case .shortcut(let n): try c.encode("shortcut", forKey: .type); try c.encode(n, forKey: .name)
+        case .open(let t): try c.encode("open", forKey: .type); try c.encode(t, forKey: .target)
+        case .shell(let cmd): try c.encode("shell", forKey: .type); try c.encode(cmd, forKey: .command)
+        case .hotkey(let k, let a):
+            try c.encode("hotkey", forKey: .type); try c.encode(k, forKey: .keys)
+            if !a.isEmpty { try c.encode(a, forKey: .app) }
+        case .wait(let ms): try c.encode("wait", forKey: .type); try c.encode(ms, forKey: .ms)
+        }
+    }
+}
+
+enum ActionKind: Equatable {
+    case builtin(Builtin)
+    case shortcut(name: String)
+    case open(target: String)
+    case shell(command: String)
+    case hotkey(keys: String, app: String)
+    case multi(steps: [Step])
+    case folder(actions: [QuickAction])
+    case none
+
+    enum Tag: String, CaseIterable, Identifiable {
+        case builtin, shortcut, open, shell, hotkey, multi, folder, none
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .builtin: "Built-in"
+            case .shortcut: "Shortcut"
+            case .open: "Open app / URL"
+            case .shell: "Shell command"
+            case .hotkey: "Hotkey"
+            case .multi: "Multi-action"
+            case .folder: "Folder"
+            case .none: "Nothing (display only)"
+            }
+        }
+    }
+
+    var tag: Tag {
+        switch self {
+        case .builtin: .builtin
+        case .shortcut: .shortcut
+        case .open: .open
+        case .shell: .shell
+        case .hotkey: .hotkey
+        case .multi: .multi
+        case .folder: .folder
+        case .none: .none
         }
     }
 
@@ -102,8 +194,17 @@ enum ActionKind: Equatable {
         case .shortcut: .shortcut(name: "")
         case .open: .open(target: "")
         case .shell: .shell(command: "")
+        case .hotkey: .hotkey(keys: "", app: "")
+        case .multi: .multi(steps: [.open(target: "")])
+        case .folder: .folder(actions: [])
+        case .none: .none
         }
     }
+}
+
+struct Live: Codable, Equatable {
+    var command: String
+    var everySecs: Int = 10
 }
 
 struct QuickAction: Codable, Equatable, Identifiable {
@@ -112,9 +213,19 @@ struct QuickAction: Codable, Equatable, Identifiable {
     var label: String
     var icon: String
     var color: ActionColor
+    var live: Live?
     var kind: ActionKind
 
     static let maxLabel = 16
+    static let maxTop = 9
+    static let maxInFolder = 8
+    /// `icon` prefix for a picture in the images folder (made by ImageStore).
+    static let imagePrefix = "image:"
+
+    /// The images-folder file name, if this button shows a custom image.
+    var imageFile: String? {
+        icon.hasPrefix(Self.imagePrefix) ? String(icon.dropFirst(Self.imagePrefix.count)) : nil
+    }
     /// `icon` value meaning "the real icon of the app this button opens".
     static let appIcon = "app"
 
@@ -125,14 +236,15 @@ struct QuickAction: Codable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case label, icon, color, type, builtin, name, target, command
+        case label, icon, color, live, type, builtin, name, target, command, keys, app, steps, actions
     }
 
-    init(label: String, icon: String, color: ActionColor, kind: ActionKind) {
+    init(label: String, icon: String, color: ActionColor, kind: ActionKind, live: Live? = nil) {
         self.label = label
         self.icon = icon
         self.color = color
         self.kind = kind
+        self.live = live
     }
 
     init(from decoder: Decoder) throws {
@@ -140,11 +252,17 @@ struct QuickAction: Codable, Equatable, Identifiable {
         label = try c.decode(String.self, forKey: .label)
         icon = try c.decode(String.self, forKey: .icon)
         color = try c.decodeIfPresent(ActionColor.self, forKey: .color) ?? .gray
+        live = try c.decodeIfPresent(Live.self, forKey: .live)
         switch try c.decode(String.self, forKey: .type) {
         case "builtin": kind = .builtin(try c.decode(Builtin.self, forKey: .builtin))
         case "shortcut": kind = .shortcut(name: try c.decode(String.self, forKey: .name))
         case "open": kind = .open(target: try c.decode(String.self, forKey: .target))
         case "shell": kind = .shell(command: try c.decode(String.self, forKey: .command))
+        case "hotkey": kind = .hotkey(keys: try c.decode(String.self, forKey: .keys),
+                                      app: try c.decodeIfPresent(String.self, forKey: .app) ?? "")
+        case "multi": kind = .multi(steps: try c.decode([Step].self, forKey: .steps))
+        case "folder": kind = .folder(actions: try c.decodeIfPresent([QuickAction].self, forKey: .actions) ?? [])
+        case "none": kind = .none
         case let other:
             throw DecodingError.dataCorruptedError(
                 forKey: .type, in: c, debugDescription: "unknown action type \(other)")
@@ -156,6 +274,7 @@ struct QuickAction: Codable, Equatable, Identifiable {
         try c.encode(label, forKey: .label)
         try c.encode(icon, forKey: .icon)
         try c.encode(color, forKey: .color)
+        try c.encodeIfPresent(live, forKey: .live)
         switch kind {
         case .builtin(let builtin):
             try c.encode("builtin", forKey: .type)
@@ -169,11 +288,23 @@ struct QuickAction: Codable, Equatable, Identifiable {
         case .shell(let command):
             try c.encode("shell", forKey: .type)
             try c.encode(command, forKey: .command)
+        case .hotkey(let keys, let app):
+            try c.encode("hotkey", forKey: .type)
+            try c.encode(keys, forKey: .keys)
+            if !app.isEmpty { try c.encode(app, forKey: .app) }
+        case .multi(let steps):
+            try c.encode("multi", forKey: .type)
+            try c.encode(steps, forKey: .steps)
+        case .folder(let actions):
+            try c.encode("folder", forKey: .type)
+            try c.encode(actions, forKey: .actions)
+        case .none:
+            try c.encode("none", forKey: .type)
         }
     }
 
     static func == (a: QuickAction, b: QuickAction) -> Bool {
-        a.label == b.label && a.icon == b.icon && a.color == b.color && a.kind == b.kind
+        a.label == b.label && a.icon == b.icon && a.color == b.color && a.live == b.live && a.kind == b.kind
     }
 }
 
@@ -196,4 +327,40 @@ struct BridgeStatus: Codable, Equatable {
     var configError: String?
     var logPath: String
     var focusSessionsToday: Int
+    var accessibility: Bool?
+}
+
+extension Config {
+    /// The buttons of the folder at `path` (indices from the top grid).
+    func actions(at path: [Int]) -> [QuickAction] {
+        var list = actions
+        for index in path {
+            guard list.indices.contains(index), case .folder(let inner) = list[index].kind else { return [] }
+            list = inner
+        }
+        return list
+    }
+
+    mutating func setActions(_ new: [QuickAction], at path: [Int]) {
+        actions = Self.replacing(actions, path[...], with: new)
+    }
+
+    private static func replacing(_ list: [QuickAction], _ path: ArraySlice<Int>, with new: [QuickAction]) -> [QuickAction] {
+        guard let first = path.first else { return new }
+        var list = list
+        guard list.indices.contains(first), case .folder(let inner) = list[first].kind else { return list }
+        list[first].kind = .folder(actions: replacing(inner, path.dropFirst(), with: new))
+        return list
+    }
+
+    /// The folder labels along `path`, for a breadcrumb.
+    func folderNames(_ path: [Int]) -> [String] {
+        var names: [String] = []
+        for depth in path.indices {
+            let level = actions(at: Array(path[..<depth]))
+            guard level.indices.contains(path[depth]) else { break }
+            names.append(level[path[depth]].label)
+        }
+        return names
+    }
 }

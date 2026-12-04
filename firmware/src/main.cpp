@@ -93,10 +93,20 @@ bool touch_log = false;  // debug.touchlog: log a summary of every real press
 bool hold_to_pick_enabled();  // the nav_hold setting, defined with Settings
 void send_log(const char* message);
 
+bool on_back_button(desk::Point point);
+
 void track_press(const lv_indev_data_t* data, bool real) {
   const bool pressed = data->state == LV_INDEV_STATE_PRESSED;
-  const desk::Gesture::Events events = gesture.update(
-      pressed, {data->point.x, data->point.y}, millis(), hold_to_pick_enabled());
+  // Holding a folder's Back button always works, even with the picker off.
+  static bool was_pressed = false;
+  static bool started_on_back = false;
+  if (pressed && !was_pressed) {
+    started_on_back = on_back_button({data->point.x, data->point.y});
+  }
+  was_pressed = pressed;
+  const desk::Gesture::Events events =
+      gesture.update(pressed, {data->point.x, data->point.y}, millis(),
+                     hold_to_pick_enabled() || started_on_back);
   if (events.hold) {
     pending_picker = true;
     if (touch_log) send_log("touch hold");
@@ -789,6 +799,9 @@ struct ActionSlot {
   lv_img_dsc_t app_dsc{};
   uint32_t icon_id = 0;
   uint32_t shown_icon_id = 0;
+  lv_obj_t* value = nullptr;  // live value text, shown instead of the icon
+  bool live = false;
+  bool back = false;  // a folder's Back button (hold: top grid)
   bool toggle = false;
   bool active = false;
   uint32_t flash_until_ms = 0;
@@ -796,6 +809,14 @@ struct ActionSlot {
 std::array<ActionSlot, kMaxActions> action_slots{};
 lv_obj_t* actions_empty = nullptr;
 bool actions_enabled = false;
+uint32_t actions_layout = 0;  // id of the qa.layout on screen
+bool actions_in_folder = false;
+
+// Per-slot messages carry the layout they were meant for; drop stale ones.
+bool for_current_layout(JsonObjectConst message) {
+  const uint32_t layout = message["layout"] | 0u;
+  return layout == 0 || layout == actions_layout;
+}
 
 constexpr int kAppIconSize = 64;
 
@@ -806,12 +827,21 @@ void style_action_slot(ActionSlot& slot) {
   const std::string& glyph =
       on && !slot.glyph_active.empty() ? slot.glyph_active : slot.glyph;
   set_text_if_changed(slot.icon, glyph.c_str());
-  const bool app = slot.icon_id != 0 && slot.icon_id == slot.shown_icon_id;
+  // One of: live value text, picture (app icon / image), or glyph.
+  const bool app = !slot.live && slot.icon_id != 0 && slot.icon_id == slot.shown_icon_id;
+  if (slot.live) {
+    lv_obj_clear_flag(slot.value, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    lv_obj_add_flag(slot.value, LV_OBJ_FLAG_HIDDEN);
+  }
   if (app) {
     lv_obj_clear_flag(slot.app_icon, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(slot.icon, LV_OBJ_FLAG_HIDDEN);
   } else {
     lv_obj_add_flag(slot.app_icon, LV_OBJ_FLAG_HIDDEN);
+  }
+  if (app || slot.live) {
+    lv_obj_add_flag(slot.icon, LV_OBJ_FLAG_HIDDEN);
+  } else {
     lv_obj_clear_flag(slot.icon, LV_OBJ_FLAG_HIDDEN);
   }
 }
@@ -820,10 +850,11 @@ void on_action(lv_event_t* event) {
   if (!is_tap()) return;
   const auto index =
       static_cast<unsigned>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(event)));
-  StaticJsonDocument<64> out;
+  StaticJsonDocument<96> out;
   out["t"] = "qa.press";
   out["v"] = 1;
   out["index"] = index;
+  out["layout"] = actions_layout;
   serializeJson(out, Serial);
   Serial.write('\n');
 }
@@ -860,6 +891,12 @@ void build_actions_page(lv_obj_t* tile) {
     slot.app_icon = lv_img_create(slot.button);
     lv_obj_align(slot.app_icon, LV_ALIGN_CENTER, 0, -16);
     lv_obj_add_flag(slot.app_icon, LV_OBJ_FLAG_HIDDEN);
+    slot.value = make_label(slot.button, &font_title_28, kInk, "…");
+    lv_obj_set_width(slot.value, kCellW - 12);
+    lv_obj_set_style_text_align(slot.value, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(slot.value, LV_LABEL_LONG_DOT);
+    lv_obj_align(slot.value, LV_ALIGN_CENTER, 0, -16);
+    lv_obj_add_flag(slot.value, LV_OBJ_FLAG_HIDDEN);
     slot.label = make_label(slot.button, &font_small_14, kInk);
     lv_obj_set_width(slot.label, kCellW - 16);
     lv_obj_set_style_text_align(slot.label, LV_TEXT_ALIGN_CENTER, 0);
@@ -891,7 +928,9 @@ void set_actions_enabled(bool enabled) {
   }
 }
 
-void apply_actions_layout(JsonArrayConst buttons) {
+void apply_actions_layout(uint32_t layout, JsonArrayConst buttons) {
+  actions_layout = layout;
+  actions_in_folder = false;
   size_t count = 0;
   for (JsonObjectConst button : buttons) {
     if (count >= kMaxActions) break;
@@ -900,6 +939,11 @@ void apply_actions_layout(JsonArrayConst buttons) {
     slot.glyph_active = button["icon_active"] | "";
     slot.icon_id = button["icon_id"] | 0u;
     slot.active_color = button["active_color"] | 0u;
+    const bool was_live = slot.live;
+    slot.live = button["live"] | false;
+    if (slot.live && !was_live) lv_label_set_text(slot.value, "…");
+    slot.back = button["back"] | false;
+    if (slot.back) actions_in_folder = true;
     lv_label_set_text(slot.label, button["label"] | "");
     slot.color = button["color"] | kSurface;
     slot.toggle = button["toggle"] | false;
@@ -952,7 +996,14 @@ void apply_action_icon(JsonObjectConst message) {
   send_icon_ack(index, id, ok);
 }
 
+void apply_action_value(JsonObjectConst message) {
+  const unsigned index = message["index"] | 255u;
+  if (index >= kMaxActions || !for_current_layout(message)) return;
+  set_text_if_changed(action_slots[index].value, message["text"] | "");
+}
+
 void apply_action_state(JsonObjectConst message) {
+  if (!for_current_layout(message)) return;
   const unsigned index = message["index"] | 255u;
   if (index >= kMaxActions) return;
   action_slots[index].active = message["active"] | false;
@@ -960,6 +1011,7 @@ void apply_action_state(JsonObjectConst message) {
 }
 
 void apply_action_result(JsonObjectConst message) {
+  if (!for_current_layout(message)) return;
   const unsigned index = message["index"] | 255u;
   if (index >= kMaxActions) return;
   ActionSlot& slot = action_slots[index];
@@ -1508,6 +1560,8 @@ void on_page_changed(lv_event_t*) {
   const lv_obj_t* active = lv_tileview_get_tile_act(tileview);
   for (size_t i = 0; i < tiles.size(); ++i) {
     if (tiles[i] != active) continue;
+    // Leaving Quick actions from inside a folder: next time, start at the top.
+    if (strcmp(kPages[i].id, "actions") != 0 && actions_in_folder) send_line("qa.home");
     current_page = i;
     if (saved_page != kPages[i].id) {
       saved_page = kPages[i].id;
@@ -1613,10 +1667,30 @@ void build_nav() {
   lv_obj_add_flag(picker, LV_OBJ_FLAG_HIDDEN);
 }
 
+// Whether `point` is on a folder's Back button on the Quick actions page.
+bool on_back_button(desk::Point point) {
+  if (strcmp(kPages[current_page].id, "actions") != 0) return false;
+  for (const ActionSlot& slot : action_slots) {
+    if (!slot.back || lv_obj_has_flag(slot.button, LV_OBJ_FLAG_HIDDEN)) continue;
+    lv_area_t area;
+    lv_obj_get_coords(slot.button, &area);
+    if (point.x >= area.x1 && point.x <= area.x2 && point.y >= area.y1 &&
+        point.y <= area.y2) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void handle_navigation() {
   if (pending_picker) {
     pending_picker = false;
-    open_picker();
+    // Holding Back jumps to the top grid instead of opening the page picker.
+    if (on_back_button(gesture.start())) {
+      send_line("qa.home");
+    } else {
+      open_picker();
+    }
   }
   if (pending_page_step != 0) {
     const int step = pending_page_step;
@@ -1723,9 +1797,11 @@ void handle_line(std::string& line) {
   } else if (strcmp(type, "display") == 0) {
     backlight.set_display_asleep(doc["asleep"] | false);
   } else if (strcmp(type, "qa.layout") == 0) {
-    apply_actions_layout(doc["buttons"].as<JsonArrayConst>());
+    apply_actions_layout(doc["id"] | 0u, doc["buttons"].as<JsonArrayConst>());
   } else if (strcmp(type, "qa.icon") == 0) {
     apply_action_icon(message);
+  } else if (strcmp(type, "qa.value") == 0) {
+    apply_action_value(message);
   } else if (strcmp(type, "qa.state") == 0) {
     apply_action_state(message);
   } else if (strcmp(type, "qa.result") == 0) {

@@ -4,8 +4,12 @@ A desk display for the Mac, on a Guition ESP32-S3-4848S040 (4", 480×480, touch)
 The screen is a set of pages you swipe between, in this order (change it in
 `kPages` in `firmware/src/main.cpp`):
 
-- **Quick actions**: a 3×3 grid of buttons that act on the Mac: open an app
-  (pick it in the app; the button can show the app's real icon), a URL or folder, mic mute (shows state), lock, display
+- **Quick actions**: a 3×3 grid of buttons that act on the Mac (Stream Deck style):
+  **folders** of more buttons (nested; slot 1 is Back, hold it for the top grid),
+  **hotkeys** (record a shortcut, optionally sent to a chosen app),
+  **multi-actions** (steps in order, with waits), **live values** (a command's
+  output shown large, refreshed every N s), **custom images and emoji**, opening
+  an app (pick it in the app; the button can show the app's real icon), a URL or folder, mic mute (shows state), lock, display
   sleep, play/pause (shows ⏸ while playing), next track, the focus timer
   (jumps to the Focus page), a Shortcut, or a shell command. ✓ / ✗ shows
   whether it worked.
@@ -43,10 +47,14 @@ docs/       hardware notes and qualification records
 
 ```sh
 cd firmware && pio run -e deskscreen -t upload --upload-port /dev/cu.usbserial-XXXX
-cd .. && cargo build --release
-./target/release/deskscreen-bridge install    # LaunchAgent, starts at login
-app/build.sh                                  # Deskscreen.app → ~/Applications
+cd .. && scripts/install.sh   # signs + installs the bridge (LaunchAgent) and Deskscreen.app
 ```
+
+`scripts/install.sh` creates a local code-signing certificate once
+(`scripts/signing.sh setup`). With it, macOS keeps the bridge's
+**Accessibility** permission (needed for hotkey buttons) across updates. Grant it
+once: Deskscreen.app → Status → *Grant Accessibility…*, then switch on
+**deskscreen-bridge** in System Settings → Privacy & Security → Accessibility.
 
 Deskscreen.app bundles the bridge too: on a fresh Mac its **Start bridge**
 button installs the LaunchAgent.

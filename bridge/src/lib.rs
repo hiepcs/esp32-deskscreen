@@ -4,6 +4,7 @@ pub mod config;
 pub mod control;
 pub mod controller;
 pub mod effects;
+pub mod hotkey;
 pub mod install;
 pub mod ipc;
 pub mod logging;

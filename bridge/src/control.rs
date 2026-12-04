@@ -84,6 +84,7 @@ pub fn take(support_dir: &Path) -> Option<Request> {
 pub struct Snapshot {
     pub out: PathBuf,
     pub started: std::time::Instant,
+    pub retried: bool,
     rows: Vec<Option<Vec<u8>>>,
 }
 
@@ -92,6 +93,7 @@ impl Snapshot {
         Self {
             out,
             started: std::time::Instant::now(),
+            retried: false,
             rows: vec![None; SCREEN as usize],
         }
     }

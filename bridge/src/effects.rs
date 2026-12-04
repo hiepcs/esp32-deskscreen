@@ -1,15 +1,16 @@
 //! Executes `controller::Effect`s on the Mac.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{ActionKind, Builtin};
-use crate::log;
+use crate::config::{ActionKind, Builtin, IconSource, Step};
+use crate::protocol::Action;
+use crate::{hotkey, log, macos};
 
 pub const CONFIG_APP_BUNDLE_ID: &str = "dev.buihie.deskscreen.config";
 const DEFAULT_MIC_LEVEL: u8 = 75;
@@ -54,29 +55,164 @@ pub fn open_arguments(target: &str) -> Vec<String> {
     }
 }
 
+/// What actions need from the bridge to run.
+#[derive(Debug, Clone)]
+pub struct Context {
+    pub media_control: PathBuf,
+}
+
 /// Runs a quick action to completion. Call on a worker thread.
-pub fn run_action(kind: &ActionKind) -> bool {
+pub fn run_action(kind: &ActionKind, ctx: &Context) -> bool {
     match kind {
-        ActionKind::Open { target } => succeeded(
-            Command::new("/usr/bin/open").args(open_arguments(target)),
-            "open",
-        ),
+        ActionKind::Open { target } => open(target),
         ActionKind::Shortcut { name } => run_shortcut(name),
-        ActionKind::Shell { command } => succeeded(
-            Command::new("/bin/zsh").args(["-lc", command]),
-            "shell action",
-        ),
-        ActionKind::Builtin {
-            builtin: Builtin::DisplaySleep,
-        } => succeeded(
+        ActionKind::Shell { command } => shell(command),
+        ActionKind::Hotkey { keys, app } => press_hotkey(keys, app),
+        ActionKind::Multi { steps } => run_steps(steps, ctx),
+        ActionKind::Builtin { builtin } => run_builtin(*builtin, ctx),
+        // Navigation and display-only buttons never reach here.
+        ActionKind::Folder { .. } | ActionKind::None => true,
+    }
+}
+
+fn open(target: &str) -> bool {
+    succeeded(
+        Command::new("/usr/bin/open").args(open_arguments(target)),
+        "open",
+    )
+}
+
+fn shell(command: &str) -> bool {
+    succeeded(
+        Command::new("/bin/zsh").args(["-lc", command]),
+        "shell action",
+    )
+}
+
+/// Brings `app` to the front first if given, then presses the shortcut.
+pub fn press_hotkey(keys: &str, app: &str) -> bool {
+    let hotkey = match hotkey::parse(keys) {
+        Ok(hotkey) => hotkey,
+        Err(error) => {
+            log!("hotkey \"{keys}\": {error}");
+            return false;
+        }
+    };
+    if !hotkey::accessibility_granted() {
+        log!("hotkey \"{keys}\": needs Accessibility permission (Deskscreen.app → Status)");
+        return false;
+    }
+    if !app.trim().is_empty() {
+        if !open(app.trim()) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(400)); // let it come to the front
+    }
+    hotkey::post(hotkey)
+}
+
+fn run_builtin(builtin: Builtin, ctx: &Context) -> bool {
+    match builtin {
+        Builtin::DisplaySleep => succeeded(
             Command::new("/usr/bin/pmset").arg("displaysleepnow"),
             "pmset",
         ),
-        ActionKind::Builtin {
-            builtin: Builtin::LockScreen,
-        } => lock_screen(),
-        // Handled by the controller without a process.
-        ActionKind::Builtin { .. } => true,
+        Builtin::LockScreen => lock_screen(),
+        Builtin::PlayPause => macos::send_media_command(&ctx.media_control, Action::Toggle),
+        Builtin::NextTrack => macos::send_media_command(&ctx.media_control, Action::Next),
+        Builtin::PreviousTrack => macos::send_media_command(&ctx.media_control, Action::Prev),
+        Builtin::VolumeUp => crate::volume::step(true).is_some(),
+        Builtin::VolumeDown => crate::volume::step(false).is_some(),
+        Builtin::MicMute => {
+            let muted =
+                matches!(crate::volume::read_with_input(), Some((_, Some(level))) if level == 0);
+            set_mic_muted(!muted)
+        }
+        // Needs the device; the controller handles it (not allowed in multi-actions).
+        Builtin::FocusToggle => true,
+    }
+}
+
+/// Runs multi-action steps in order; stops at the first one that fails.
+pub fn run_steps(steps: &[Step], ctx: &Context) -> bool {
+    for (index, step) in steps.iter().enumerate() {
+        let ok = match step {
+            Step::Builtin { builtin } => run_builtin(*builtin, ctx),
+            Step::Shortcut { name } => run_shortcut(name),
+            Step::Open { target } => open(target),
+            Step::Shell { command } => shell(command),
+            Step::Hotkey { keys, app } => press_hotkey(keys, app),
+            Step::Wait { ms } => {
+                std::thread::sleep(Duration::from_millis(u64::from(*ms)));
+                true
+            }
+        };
+        if !ok {
+            log!("multi-action stopped at step {}", index + 1);
+            return false;
+        }
+    }
+    true
+}
+
+/// Runs a live value command (5 s limit) and returns its first non-empty line.
+pub fn run_live(command: &str) -> String {
+    let child = Command::new("/bin/zsh")
+        .args(["-lc", command])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else {
+        return "!".into();
+    };
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if started.elapsed() < LIVE_TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(50))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return "timeout".into();
+            }
+        }
+    }
+    let mut output = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        use std::io::Read;
+        let _ = stdout.read_to_string(&mut output);
+    }
+    first_line(&output)
+}
+
+pub const LIVE_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub fn first_line(output: &str) -> String {
+    output
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("—")
+        .to_owned()
+}
+
+/// Loads a picture for a button: an app's icon, or a PNG from `images_dir`.
+pub fn load_icon(source: &IconSource, images_dir: &Path) -> Option<image::RgbaImage> {
+    match source {
+        IconSource::App(target) => crate::appicon::render(target),
+        IconSource::Image(file) => {
+            let path = images_dir.join(file);
+            match image::open(&path) {
+                Ok(image) => Some(image.to_rgba8()),
+                Err(error) => {
+                    log!("image {}: {error}", path.display());
+                    None
+                }
+            }
+        }
     }
 }
 
@@ -241,6 +377,60 @@ mod tests {
             open_arguments("~/Downloads"),
             vec![format!("{home}/Downloads")]
         );
+    }
+
+    #[test]
+    fn live_values_take_the_first_non_empty_line() {
+        assert_eq!(first_line("\n  42%  \nmore"), "42%");
+        assert_eq!(first_line(""), "—");
+        assert_eq!(run_live("echo; echo hello; echo world"), "hello");
+        assert_eq!(run_live("exit 3"), "—");
+    }
+
+    #[test]
+    fn live_values_time_out() {
+        let started = Instant::now();
+        assert_eq!(run_live("sleep 30"), "timeout");
+        assert!(started.elapsed() < LIVE_TIMEOUT + Duration::from_secs(2));
+    }
+
+    #[test]
+    fn multi_actions_stop_at_the_first_failure() {
+        let ctx = Context {
+            media_control: PathBuf::from("/nonexistent"),
+        };
+        let marker = std::env::temp_dir().join(format!("deskscreen-multi-{}", std::process::id()));
+        let _ = fs::remove_file(&marker);
+        let steps = vec![
+            Step::Wait { ms: 5 },
+            Step::Shell {
+                command: "false".into(),
+            },
+            Step::Shell {
+                command: format!("touch {}", marker.display()),
+            },
+        ];
+        assert!(!run_steps(&steps, &ctx));
+        assert!(!marker.exists(), "steps after a failure don't run");
+        let steps = vec![Step::Shell {
+            command: format!("touch {}", marker.display()),
+        }];
+        assert!(run_steps(&steps, &ctx));
+        assert!(marker.exists());
+        fs::remove_file(marker).unwrap();
+    }
+
+    #[test]
+    fn image_icons_load_from_the_images_folder() {
+        let dir = std::env::temp_dir().join(format!("deskscreen-images-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        image::RgbaImage::from_pixel(128, 128, image::Rgba([1, 2, 3, 255]))
+            .save(dir.join("a.png"))
+            .unwrap();
+        let icon = load_icon(&IconSource::Image("a.png".into()), &dir).unwrap();
+        assert_eq!(icon.dimensions(), (128, 128));
+        assert!(load_icon(&IconSource::Image("missing.png".into()), &dir).is_none());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -7,7 +7,8 @@
 {"t":"log","v":1,"msg":"art_decode_failed"}
 {"t":"debug.row","v":1,"y":0,"d":"AAA="}
 {"t":"np.art_ack","v":1,"id":3,"ofs":0,"ok":true}
-{"t":"qa.press","v":1,"index":4}
+{"t":"qa.press","v":1,"index":4,"layout":7}
+{"t":"qa.home","v":1}
 {"t":"focus.event","v":1,"event":"focus_end","round":2,"next_min":5}
 {"t":"settings","v":1,"flip":false,"nav_tabs":true,"nav_dots":true,"nav_hold":false,"off_idle":true,"off_sleep":true,"off_offline":true}
 {"t":"app.open","v":1}

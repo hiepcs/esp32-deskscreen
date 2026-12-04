@@ -18,7 +18,7 @@ use deskscreen_bridge::protocol::{
 use deskscreen_bridge::serial::{self, LineReader, ReadOutcome};
 use deskscreen_bridge::session::{Clock, Environment, Input, Session};
 use deskscreen_bridge::volume::{self, VolumeReading};
-use deskscreen_bridge::{appicon, artwork, install, log, macos};
+use deskscreen_bridge::{appicon, artwork, hotkey, install, log, macos};
 use serialport::SerialPort;
 
 const TICK: Duration = Duration::from_millis(250);
@@ -150,12 +150,15 @@ fn run(explicit_port: Option<String>) -> std::io::Result<()> {
         StreamLine::Ignored => None,
     });
     spawn_system_poller(events.clone());
+    let ctx = effects::Context {
+        media_control: media_control.clone(),
+    };
     let commands = spawn_command_worker(media_control, events.clone());
     if let Err(error) = ipc::serve(&paths.support_dir, events.clone(), Event::Ipc) {
         log!("config app socket unavailable: {error}");
     }
 
-    event_loop(explicit_port, &paths, &events, &inbox, &commands);
+    event_loop(explicit_port, &paths, &ctx, &events, &inbox, &commands);
     Ok(())
 }
 
@@ -202,7 +205,9 @@ fn spawn_command_worker(media_control: PathBuf, events: Sender<Event>) -> Sender
                         let _ = events.send(Event::Input(Input::Volume(reading)));
                     }
                 }
-                _ => macos::send_media_command(&media_control, action),
+                _ => {
+                    macos::send_media_command(&media_control, action);
+                }
             }
         }
     });
@@ -213,6 +218,7 @@ fn spawn_command_worker(media_control: PathBuf, events: Sender<Event>) -> Sender
 fn run_effects(
     effects: Vec<Effect>,
     paths: &install::Paths,
+    ctx: &effects::Context,
     events: &Sender<Event>,
     commands: &Sender<Action>,
 ) {
@@ -230,11 +236,20 @@ fn run_effects(
             ),
             effect => {
                 let events = events.clone();
+                let ctx = ctx.clone();
+                let images = paths.support_dir.join("images");
                 thread::spawn(move || match effect {
-                    Effect::RunAction { index, kind } => {
-                        let ok = effects::run_action(&kind);
-                        let _ = events
-                            .send(Event::Control(controller::Input::ActionDone { index, ok }));
+                    Effect::RunAction {
+                        layout,
+                        index,
+                        kind,
+                    } => {
+                        let ok = effects::run_action(&kind, &ctx);
+                        let _ = events.send(Event::Control(controller::Input::ActionDone {
+                            layout,
+                            index,
+                            ok,
+                        }));
                     }
                     Effect::SetMicMuted(muted) => {
                         if !effects::set_mic_muted(muted) {
@@ -248,14 +263,19 @@ fn run_effects(
                             log!("ran shortcut \"{name}\"");
                         }
                     }
-                    Effect::RenderIcon { id, target, color } => {
-                        let jpeg =
-                            appicon::render(&target).map(|icon| appicon::compose(&icon, color));
+                    Effect::RenderIcon { id, source, color } => {
+                        let jpeg = effects::load_icon(&source, &images)
+                            .map(|icon| appicon::compose(&icon, color));
                         if jpeg.is_none() {
-                            log!("no app icon for \"{target}\"");
+                            log!("no picture for {source:?}");
                         }
                         let _ = events
                             .send(Event::Control(controller::Input::IconRendered { id, jpeg }));
+                    }
+                    Effect::RunLive { key, command } => {
+                        let text = effects::run_live(&command);
+                        let _ =
+                            events.send(Event::Control(controller::Input::LiveValue { key, text }));
                     }
                     Effect::Media(_) | Effect::SaveStats { .. } => unreachable!(),
                 });
@@ -391,6 +411,7 @@ fn load_config(file: &mut ConfigFile) -> Config {
 fn event_loop(
     explicit_port: Option<String>,
     paths: &install::Paths,
+    ctx: &effects::Context,
     events: &Sender<Event>,
     inbox: &Receiver<Event>,
     commands: &Sender<Action>,
@@ -489,8 +510,11 @@ fn event_loop(
                         snapshot = None;
                     }
                 }
-                DeviceEvent::Message(DeviceMessage::QaPress { index }) => {
-                    control_input = Some(controller::Input::Press(index));
+                DeviceEvent::Message(DeviceMessage::QaPress { index, layout }) => {
+                    control_input = Some(controller::Input::Press { index, layout });
+                }
+                DeviceEvent::Message(DeviceMessage::QaHome) => {
+                    control_input = Some(controller::Input::Home);
                 }
                 DeviceEvent::Message(DeviceMessage::FocusEvent {
                     event,
@@ -533,11 +557,12 @@ fn event_loop(
         if let Some(playing) = playing {
             let out = controller.handle(controller::Input::Playing(playing));
             outgoing.extend(out.messages);
+            run_effects(out.effects, paths, ctx, events, commands);
         }
         if let Some(input) = control_input {
             let out = controller.handle(input);
             outgoing.extend(out.messages);
-            run_effects(out.effects, paths, events, commands);
+            run_effects(out.effects, paths, ctx, events, commands);
         }
         let outgoing = outbox.push(outgoing, clock().mono_ms);
         send(&mut link, &outgoing);
@@ -550,6 +575,7 @@ fn event_loop(
                 if config_file.error.is_none() {
                     log!("reloaded {}", config_file.path.display());
                     let out = controller.handle(controller::Input::ConfigChanged(config));
+                    run_effects(out.effects, paths, ctx, events, commands);
                     let messages = outbox.push(out.messages, clock().mono_ms);
                     send(&mut link, &messages);
                 }
@@ -558,14 +584,27 @@ fn event_loop(
 
         if last_tick.elapsed() >= TICK {
             last_tick = Instant::now();
-            if let Some(active) = &snapshot
-                && active.started.elapsed() >= Duration::from_secs(15)
+            // Live value buttons refresh on their own schedules.
+            let out = controller.handle(controller::Input::Tick {
+                mono_ms: clock().mono_ms,
+            });
+            run_effects(out.effects, paths, ctx, events, commands);
+            let live = outbox.push(out.messages, clock().mono_ms);
+            send(&mut link, &live);
+            // A dropped byte can lose one row; ask once more before giving up.
+            if let Some(active) = snapshot.as_mut()
+                && active.started.elapsed() >= Duration::from_secs(10)
             {
-                log!(
-                    "snapshot incomplete: {}/480 rows arrived",
-                    active.rows_received()
-                );
-                snapshot = None;
+                let rows = active.rows_received();
+                if active.retried {
+                    log!("snapshot incomplete: {rows}/480 rows arrived");
+                    snapshot = None;
+                } else {
+                    log!("snapshot: {rows}/480 rows, retrying");
+                    *active = control::Snapshot::new(active.out.clone());
+                    active.retried = true;
+                    send(&mut link, &[HostMessage::DebugSnap]);
+                }
             }
             match control::take(&paths.support_dir) {
                 Some(Request::Snapshot(out)) => {
@@ -631,6 +670,7 @@ fn answer_ipc(
                 "config_error": config_file.error,
                 "log_path": paths.log_file,
                 "focus_sessions_today": controller.sessions_today(),
+                "accessibility": hotkey::accessibility_granted(),
             })),
             None,
         ),
@@ -661,6 +701,10 @@ fn answer_ipc(
                 Some(controller::Input::SetSettings(settings)),
             )
         }
+        ipc::Request::RequestAccessibility => (
+            ipc::ok(json!({ "granted": hotkey::request_accessibility() })),
+            None,
+        ),
         ipc::Request::Restart => {
             log!("restart requested by the config app");
             thread::spawn(|| {

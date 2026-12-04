@@ -117,6 +117,7 @@ class Gesture {
   bool is_tap() const { return max_move_ <= kTapSlopPx && !held_; }
   uint32_t duration_ms() const { return last_ms_ - start_ms_; }
   int max_move() const { return max_move_; }
+  Point start() const { return start_; }
   bool held() const { return held_; }
 
  private:

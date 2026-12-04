@@ -13,12 +13,14 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$(swift build -c release --show-bin-path)/Deskscreen" "$APP/Contents/MacOS/"
 cp Resources/Info.plist "$APP/Contents/"
-cp "$ROOT/assets/icons/icons.tsv" "$ROOT/assets/icons/MaterialSymbolsSubset.ttf" "$APP/Contents/Resources/"
+cp "$ROOT/assets/icons/icons.tsv" "$ROOT/assets/icons/MaterialSymbolsSubset.ttf" "$ROOT/assets/keys.tsv" \
+  "$APP/Contents/Resources/"
 cp "$ROOT/target/release/deskscreen-bridge" "$APP/Contents/Resources/"
 python3 Resources/make_icon.py "$APP/Contents/Resources/AppIcon.icns"
 
-codesign --force --sign - "$APP/Contents/Resources/deskscreen-bridge"
-codesign --force --sign - "$APP"
+# A stable signature keeps macOS privacy permissions across rebuilds.
+"$ROOT/scripts/signing.sh" sign "$APP/Contents/Resources/deskscreen-bridge" dev.buihie.deskscreen.bridge
+"$ROOT/scripts/signing.sh" sign "$APP" dev.buihie.deskscreen.config
 
 mkdir -p ~/Applications
 rm -rf ~/Applications/Deskscreen.app

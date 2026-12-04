@@ -146,6 +146,14 @@ struct ScreenView: View {
 struct StatusView: View {
     @EnvironmentObject private var store: Store
 
+    private var accessibilityText: String {
+        switch store.status?.accessibility {
+        case true: "Allowed"
+        case false: "Not allowed"
+        default: "Unknown"
+        }
+    }
+
     var body: some View {
         Form {
             Section("Bridge") {
@@ -163,6 +171,17 @@ struct StatusView: View {
                     if store.busy { ProgressView().controlSize(.small) }
                 }
                 .disabled(store.busy)
+            }
+            Section {
+                LabeledContent("Accessibility", value: accessibilityText)
+                if store.status?.accessibility == false {
+                    Button("Grant Accessibility…") { store.grantAccessibility() }
+                }
+            } header: {
+                Text("Hotkeys")
+            } footer: {
+                Text("Hotkey buttons press keys on this Mac, which macOS only allows after you switch on deskscreen-bridge in System Settings → Privacy & Security → Accessibility.")
+                    .foregroundStyle(.secondary)
             }
             Section("Screen") {
                 LabeledContent("State", value: store.screenConnected ? "Connected" : "Not connected")

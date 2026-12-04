@@ -8,13 +8,22 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
+use crate::hotkey;
 use crate::protocol::{FocusSettings, QaButton};
 use crate::text::to_device_text;
 
+/// Buttons on the top grid.
 pub const MAX_ACTIONS: usize = 9;
+/// Buttons inside a folder (slot 1 is Back).
+pub const MAX_FOLDER_ACTIONS: usize = 8;
+pub const MAX_FOLDER_DEPTH: usize = 5;
+pub const MAX_STEPS: usize = 20;
+pub const MAX_WAIT_MS: u32 = 60_000;
+pub const MAX_LABEL_CHARS: usize = 16;
 /// `icon = "app"`: show the real icon of the app an `open` button opens.
 pub const APP_ICON: &str = "app";
-pub const MAX_LABEL_CHARS: usize = 16;
+/// `icon = "image:<file>"`: a PNG in `<support dir>/images/`, made by Deskscreen.app.
+pub const IMAGE_ICON_PREFIX: &str = "image:";
 
 const ICONS_TSV: &str = include_str!("../../assets/icons/icons.tsv");
 
@@ -33,6 +42,10 @@ pub fn icons() -> &'static HashMap<String, char> {
     })
 }
 
+fn glyph(name: &str) -> String {
+    icons().get(name).map(char::to_string).unwrap_or_default()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -48,8 +61,28 @@ pub struct QuickAction {
     pub icon: String,
     #[serde(default)]
     pub color: Color,
+    /// Show the output of a command instead of the icon, refreshed periodically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<Live>,
     #[serde(flatten)]
     pub kind: ActionKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Live {
+    /// `/bin/zsh -lc <command>`; the first line of output is shown.
+    pub command: String,
+    #[serde(default = "Live::default_every")]
+    pub every_secs: u32,
+}
+
+impl Live {
+    pub const MIN_EVERY: u32 = 2;
+    pub const MAX_EVERY: u32 = 3600;
+
+    fn default_every() -> u32 {
+        10
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +102,49 @@ pub enum ActionKind {
     /// `/bin/zsh -lc <command>`.
     Shell {
         command: String,
+    },
+    /// Press a keyboard shortcut ("cmd+shift+a"), optionally in `app`.
+    Hotkey {
+        keys: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        app: String,
+    },
+    /// Run steps in order; stop at the first failure.
+    Multi {
+        steps: Vec<Step>,
+    },
+    /// Open a grid of more buttons.
+    Folder {
+        #[serde(default)]
+        actions: Vec<QuickAction>,
+    },
+    /// Nothing happens on press (e.g. a live value display).
+    None,
+}
+
+/// One step of a multi-action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Step {
+    Builtin {
+        builtin: Builtin,
+    },
+    Shortcut {
+        name: String,
+    },
+    Open {
+        target: String,
+    },
+    Shell {
+        command: String,
+    },
+    Hotkey {
+        keys: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        app: String,
+    },
+    Wait {
+        ms: u32,
     },
 }
 
@@ -177,6 +253,7 @@ fn builtin(label: &str, icon: &str, builtin: Builtin) -> QuickAction {
         label: label.into(),
         icon: icon.into(),
         color: Color::Gray,
+        live: None,
         kind: ActionKind::Builtin { builtin },
     }
 }
@@ -186,6 +263,7 @@ fn open(label: &str, icon: &str, color: Color, target: &str) -> QuickAction {
         label: label.into(),
         icon: icon.into(),
         color,
+        live: None,
         kind: ActionKind::Open {
             target: target.into(),
         },
@@ -223,43 +301,171 @@ impl std::fmt::Display for Invalid {
     }
 }
 
+/// Where a button's picture comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IconSource {
+    /// The icon of the app an `open` target names.
+    App(String),
+    /// A PNG file name in the images folder.
+    Image(String),
+}
+
+/// What sits in one slot of the grid on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot<'a> {
+    Back,
+    Action(&'a QuickAction),
+}
+
+fn valid_image_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+impl QuickAction {
+    pub fn icon_source(&self) -> Option<IconSource> {
+        if let Some(file) = self.icon.strip_prefix(IMAGE_ICON_PREFIX) {
+            return Some(IconSource::Image(file.to_owned()));
+        }
+        match &self.kind {
+            ActionKind::Open { target } if self.icon == APP_ICON => {
+                Some(IconSource::App(target.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Stable, non-zero id for this button's picture on its background.
+    pub fn icon_id(&self) -> u32 {
+        match self.icon_source() {
+            Some(IconSource::App(target)) => icon_id(&target, self.color.rgb()),
+            Some(IconSource::Image(file)) => {
+                icon_id(&format!("{IMAGE_ICON_PREFIX}{file}"), self.color.rgb())
+            }
+            None => 0,
+        }
+    }
+
+    fn validate(
+        &self,
+        name: &str,
+        depth: usize,
+        fail: &dyn Fn(String) -> Invalid,
+    ) -> Result<(), Invalid> {
+        if self.label.trim().is_empty() {
+            return Err(fail(format!("{name}: label is empty")));
+        }
+        if self.label.chars().count() > MAX_LABEL_CHARS {
+            return Err(fail(format!(
+                "{name}: label is over {MAX_LABEL_CHARS} characters"
+            )));
+        }
+        if self.icon == APP_ICON {
+            if !matches!(self.kind, ActionKind::Open { .. }) {
+                return Err(fail(format!(
+                    "{name}: only \"open\" buttons can use the app icon"
+                )));
+            }
+        } else if let Some(file) = self.icon.strip_prefix(IMAGE_ICON_PREFIX) {
+            if !valid_image_name(file) {
+                return Err(fail(format!("{name}: bad image name \"{file}\"")));
+            }
+        } else if !icons().contains_key(&self.icon) {
+            return Err(fail(format!("{name}: unknown icon \"{}\"", self.icon)));
+        }
+        if let Some(live) = &self.live {
+            if live.command.trim().is_empty() {
+                return Err(fail(format!("{name}: live value has no command")));
+            }
+            if !(Live::MIN_EVERY..=Live::MAX_EVERY).contains(&live.every_secs) {
+                return Err(fail(format!(
+                    "{name}: live value refresh must be {}–{} seconds",
+                    Live::MIN_EVERY,
+                    Live::MAX_EVERY
+                )));
+            }
+        }
+        match &self.kind {
+            ActionKind::Builtin { .. } | ActionKind::None => Ok(()),
+            ActionKind::Shortcut { name: shortcut } if shortcut.trim().is_empty() => {
+                Err(fail(format!("{name}: nothing to run")))
+            }
+            ActionKind::Open { target } if target.trim().is_empty() => {
+                Err(fail(format!("{name}: nothing to run")))
+            }
+            ActionKind::Shell { command } if command.trim().is_empty() => {
+                Err(fail(format!("{name}: nothing to run")))
+            }
+            ActionKind::Shortcut { .. } | ActionKind::Open { .. } | ActionKind::Shell { .. } => {
+                Ok(())
+            }
+            ActionKind::Hotkey { keys, .. } => hotkey::parse(keys)
+                .map(|_| ())
+                .map_err(|e| fail(format!("{name}: {e}"))),
+            ActionKind::Multi { steps } => {
+                if steps.is_empty() || steps.len() > MAX_STEPS {
+                    return Err(fail(format!(
+                        "{name}: a multi-action needs 1–{MAX_STEPS} steps"
+                    )));
+                }
+                for (i, step) in steps.iter().enumerate() {
+                    validate_step(step)
+                        .map_err(|e| fail(format!("{name}, step {}: {e}", i + 1)))?;
+                }
+                Ok(())
+            }
+            ActionKind::Folder { actions } => {
+                if depth >= MAX_FOLDER_DEPTH {
+                    return Err(fail(format!(
+                        "{name}: folders nest at most {MAX_FOLDER_DEPTH} deep"
+                    )));
+                }
+                if actions.len() > MAX_FOLDER_ACTIONS {
+                    return Err(fail(format!(
+                        "{name}: a folder holds at most {MAX_FOLDER_ACTIONS} buttons (got {})",
+                        actions.len()
+                    )));
+                }
+                for (i, action) in actions.iter().enumerate() {
+                    action.validate(&format!("{name} › {}", i + 1), depth + 1, fail)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn validate_step(step: &Step) -> Result<(), String> {
+    match step {
+        Step::Builtin {
+            builtin: Builtin::FocusToggle,
+        } => Err("the focus timer can't be part of a multi-action".into()),
+        Step::Builtin { .. } => Ok(()),
+        Step::Shortcut { name } if name.trim().is_empty() => Err("no shortcut name".into()),
+        Step::Open { target } if target.trim().is_empty() => Err("nothing to open".into()),
+        Step::Shell { command } if command.trim().is_empty() => Err("no command".into()),
+        Step::Hotkey { keys, .. } => hotkey::parse(keys).map(|_| ()),
+        Step::Wait { ms } if *ms > MAX_WAIT_MS => {
+            Err(format!("waits are at most {MAX_WAIT_MS} ms"))
+        }
+        _ => Ok(()),
+    }
+}
+
 impl Config {
     pub fn validate(&self) -> Result<(), Invalid> {
-        let fail = |message: String| Err(Invalid(message));
+        let fail = |message: String| Invalid(message);
         if self.actions.len() > MAX_ACTIONS {
-            return fail(format!(
+            return Err(fail(format!(
                 "at most {MAX_ACTIONS} actions (got {})",
                 self.actions.len()
-            ));
+            )));
         }
         for (index, action) in self.actions.iter().enumerate() {
-            let n = index + 1;
-            if action.label.trim().is_empty() {
-                return fail(format!("action {n}: label is empty"));
-            }
-            if action.label.chars().count() > MAX_LABEL_CHARS {
-                return fail(format!(
-                    "action {n}: label is over {MAX_LABEL_CHARS} characters"
-                ));
-            }
-            if action.icon == APP_ICON {
-                if !matches!(action.kind, ActionKind::Open { .. }) {
-                    return fail(format!(
-                        "action {n}: only \"open\" buttons can use the app icon"
-                    ));
-                }
-            } else if !icons().contains_key(&action.icon) {
-                return fail(format!("action {n}: unknown icon \"{}\"", action.icon));
-            }
-            let empty = match &action.kind {
-                ActionKind::Builtin { .. } => false,
-                ActionKind::Shortcut { name } => name.trim().is_empty(),
-                ActionKind::Open { target } => target.trim().is_empty(),
-                ActionKind::Shell { command } => command.trim().is_empty(),
-            };
-            if empty {
-                return fail(format!("action {n}: nothing to run"));
-            }
+            action.validate(&format!("action {}", index + 1), 0, &fail)?;
         }
         let f = &self.focus;
         let minutes_ok = |m: u16| (1..=180).contains(&m);
@@ -267,14 +473,16 @@ impl Config {
             || !minutes_ok(f.short_break_minutes)
             || !minutes_ok(f.long_break_minutes)
         {
-            return fail("focus: lengths must be 1–180 minutes".into());
+            return Err(fail("focus: lengths must be 1–180 minutes".into()));
         }
         if f.choices.is_empty() || f.choices.len() > 4 || !f.choices.iter().all(|m| minutes_ok(*m))
         {
-            return fail("focus: 1–4 choices of 1–180 minutes".into());
+            return Err(fail("focus: 1–4 choices of 1–180 minutes".into()));
         }
         if !(1..=12).contains(&f.rounds_before_long_break) {
-            return fail("focus: rounds before a long break must be 1–12".into());
+            return Err(fail(
+                "focus: rounds before a long break must be 1–12".into(),
+            ));
         }
         Ok(())
     }
@@ -291,8 +499,11 @@ impl Config {
             "# deskscreen configuration. Edited by Deskscreen.app; hand edits are picked up live.\n\
              # Action types: builtin (builtin = mic_mute | display_sleep | lock_screen | play_pause |\n\
              #   next_track | previous_track | volume_up | volume_down | focus_toggle),\n\
-             #   shortcut (name), open (target), shell (command).\n\
-             # Icons: assets/icons/icons.txt. Colors: gray blue teal green yellow orange red purple pink.\n\n{body}"
+             #   shortcut (name), open (target), shell (command), hotkey (keys, app),\n\
+             #   multi (steps), folder (actions), none.\n\
+             # Optional per button: live = {{ command = \"...\", every_secs = 10 }}.\n\
+             # Icons: assets/icons/icons.txt, \"app\", or \"image:<file>\" (images/ folder).\n\
+             # Colors: gray blue teal green yellow orange red purple pink.\n\n{body}"
         )
     }
 
@@ -318,54 +529,33 @@ impl Config {
         fs::rename(staged, path)
     }
 
-    /// Buttons that show an app icon: (index, icon id, open target, colour).
-    pub fn app_icons(&self) -> Vec<(u8, u32, String, u32)> {
-        self.actions
-            .iter()
-            .enumerate()
-            .filter_map(|(index, action)| match &action.kind {
-                ActionKind::Open { target } if action.icon == APP_ICON => Some((
-                    index as u8,
-                    icon_id(target, action.color.rgb()),
-                    target.clone(),
-                    action.color.rgb(),
-                )),
-                _ => None,
-            })
+    /// The buttons of the folder at `path` (indices into nested `actions`),
+    /// or `None` if the path no longer leads to a folder.
+    pub fn folder(&self, path: &[usize]) -> Option<&[QuickAction]> {
+        let mut actions: &[QuickAction] = &self.actions;
+        for &index in path {
+            match &actions.get(index)?.kind {
+                ActionKind::Folder { actions: inner } => actions = inner,
+                _ => return None,
+            }
+        }
+        Some(actions)
+    }
+
+    /// What each slot on screen shows for the folder at `path`: inside a
+    /// folder, slot 0 is Back.
+    pub fn slots(&self, path: &[usize]) -> Vec<Slot<'_>> {
+        let Some(actions) = self.folder(path) else {
+            return Vec::new();
+        };
+        let back = (!path.is_empty()).then_some(Slot::Back);
+        back.into_iter()
+            .chain(actions.iter().map(Slot::Action))
             .collect()
     }
 
-    pub fn qa_buttons(&self) -> Vec<QaButton> {
-        self.actions
-            .iter()
-            .map(|action| QaButton {
-                icon: icons()
-                    .get(if action.icon == APP_ICON { "apps" } else { action.icon.as_str() })
-                    .map(char::to_string)
-                    .unwrap_or_default(),
-                icon_id: match &action.kind {
-                    ActionKind::Open { target } if action.icon == APP_ICON => {
-                        icon_id(target, action.color.rgb())
-                    }
-                    _ => 0,
-                },
-                label: to_device_text(&action.label),
-                color: action.color.rgb(),
-                toggle: matches!(action.kind, ActionKind::Builtin { builtin } if builtin.is_toggle()),
-                active_color: match action.kind {
-                    ActionKind::Builtin { builtin } => builtin.active_color().unwrap_or(0),
-                    _ => 0,
-                },
-                icon_active: match action.kind {
-                    ActionKind::Builtin { builtin } => builtin
-                        .active_icon()
-                        .and_then(|name| icons().get(name))
-                        .map(char::to_string)
-                        .unwrap_or_default(),
-                    _ => String::new(),
-                },
-            })
-            .collect()
+    pub fn qa_buttons(&self, path: &[usize]) -> Vec<QaButton> {
+        self.slots(path).into_iter().map(button_for).collect()
     }
 
     pub fn focus_settings(&self) -> FocusSettings {
@@ -380,11 +570,49 @@ impl Config {
     }
 }
 
-/// Stable, non-zero id for an app icon on a given background.
-pub fn icon_id(target: &str, color: u32) -> u32 {
+fn button_for(slot: Slot<'_>) -> QaButton {
+    let action = match slot {
+        Slot::Back => {
+            return QaButton {
+                icon: glyph("arrow_back"),
+                label: "Back".into(),
+                color: Color::Gray.rgb(),
+                back: true,
+                ..QaButton::default()
+            };
+        }
+        Slot::Action(action) => action,
+    };
+    let placeholder = match action.icon_source() {
+        Some(IconSource::App(_)) => glyph("apps"),
+        Some(IconSource::Image(_)) => String::new(),
+        None => glyph(&action.icon),
+    };
+    let builtin = match action.kind {
+        ActionKind::Builtin { builtin } => Some(builtin),
+        _ => None,
+    };
+    QaButton {
+        icon: placeholder,
+        label: to_device_text(&action.label),
+        color: action.color.rgb(),
+        toggle: builtin.is_some_and(Builtin::is_toggle),
+        icon_active: builtin
+            .and_then(Builtin::active_icon)
+            .map(glyph)
+            .unwrap_or_default(),
+        icon_id: action.icon_id(),
+        active_color: builtin.and_then(Builtin::active_color).unwrap_or(0),
+        live: action.live.is_some(),
+        back: false,
+    }
+}
+
+/// Stable, non-zero id for a picture (app target or image) on a background.
+pub fn icon_id(source: &str, color: u32) -> u32 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    target.trim().hash(&mut hasher);
+    source.trim().hash(&mut hasher);
     color.hash(&mut hasher);
     (hasher.finish() as u32).max(1)
 }
@@ -393,10 +621,25 @@ pub fn icon_id(target: &str, color: u32) -> u32 {
 mod tests {
     use super::*;
 
+    fn action(label: &str, icon: &str, kind: ActionKind) -> QuickAction {
+        QuickAction {
+            label: label.into(),
+            icon: icon.into(),
+            color: Color::Gray,
+            live: None,
+            kind,
+        }
+    }
+
+    fn folder(label: &str, actions: Vec<QuickAction>) -> QuickAction {
+        action(label, "folder", ActionKind::Folder { actions })
+    }
+
     #[test]
     fn icon_table_loads() {
         assert_eq!(icons().get("mic"), Some(&'\u{e31d}'));
-        assert_eq!(icons().len(), 70);
+        assert!(icons().contains_key("arrow_back"));
+        assert_eq!(icons().len(), 75);
     }
 
     #[test]
@@ -441,6 +684,67 @@ mod tests {
     }
 
     #[test]
+    fn new_kinds_round_trip_through_toml() {
+        let mut config = Config::default();
+        config.actions.truncate(5);
+        config.actions.push(folder(
+            "Dev",
+            vec![
+                action(
+                    "Build",
+                    "bolt",
+                    ActionKind::Hotkey {
+                        keys: "cmd+b".into(),
+                        app: "Xcode".into(),
+                    },
+                ),
+                folder(
+                    "Git",
+                    vec![action(
+                        "Pull",
+                        "sync",
+                        ActionKind::Shell {
+                            command: "git pull".into(),
+                        },
+                    )],
+                ),
+            ],
+        ));
+        config.actions.push(action(
+            "Start day",
+            "rocket_launch",
+            ActionKind::Multi {
+                steps: vec![
+                    Step::Open {
+                        target: "Slack".into(),
+                    },
+                    Step::Wait { ms: 500 },
+                    Step::Hotkey {
+                        keys: "cmd+k".into(),
+                        app: String::new(),
+                    },
+                    Step::Builtin {
+                        builtin: Builtin::PlayPause,
+                    },
+                ],
+            },
+        ));
+        config.actions.push(QuickAction {
+            live: Some(Live {
+                command: "pmset -g batt".into(),
+                every_secs: 30,
+            }),
+            ..action("Battery", "bolt", ActionKind::None)
+        });
+        config
+            .actions
+            .push(action("Logo", "image:logo-1.png", ActionKind::None));
+        config.validate().unwrap();
+        let text = config.to_toml();
+        assert_eq!(Config::parse(&text), Ok(config), "{text}");
+    }
+
+    #[test]
     fn rejects_bad_configs() {
         let mut config = Config::default();
         config.actions.push(config.actions[0].clone());
@@ -463,6 +767,75 @@ mod tests {
     }
 
     #[test]
+    fn rejects_bad_new_kinds() {
+        let check = |a: QuickAction| {
+            let mut config = Config::default();
+            config.actions[8] = a;
+            config.validate().unwrap_err().0
+        };
+        let nine = (0..9)
+            .map(|i| action(&format!("B{i}"), "add", ActionKind::None))
+            .collect();
+        assert!(check(folder("Full", nine)).contains("at most 8"));
+        let mut deep = action("Leaf", "add", ActionKind::None);
+        for _ in 0..6 {
+            deep = folder("Deep", vec![deep]);
+        }
+        assert!(check(deep).contains("nest"));
+        assert!(
+            check(action(
+                "K",
+                "keyboard",
+                ActionKind::Hotkey {
+                    keys: "cmd+banana".into(),
+                    app: String::new()
+                }
+            ))
+            .contains("unknown key")
+        );
+        assert!(
+            check(action("M", "bolt", ActionKind::Multi { steps: vec![] })).contains("1–20 steps")
+        );
+        assert!(
+            check(action(
+                "M",
+                "bolt",
+                ActionKind::Multi {
+                    steps: vec![Step::Builtin {
+                        builtin: Builtin::FocusToggle
+                    }]
+                }
+            ))
+            .contains("step 1")
+        );
+        assert!(
+            check(action(
+                "M",
+                "bolt",
+                ActionKind::Multi {
+                    steps: vec![Step::Wait { ms: 99_999 }]
+                }
+            ))
+            .contains("waits")
+        );
+        assert!(
+            check(QuickAction {
+                live: Some(Live {
+                    command: "date".into(),
+                    every_secs: 1
+                }),
+                ..action("L", "add", ActionKind::None)
+            })
+            .contains("refresh")
+        );
+        assert!(
+            check(action("I", "image:../etc/passwd", ActionKind::None)).contains("bad image name")
+        );
+        let nested_error = check(folder("F", vec![action("", "add", ActionKind::None)]));
+        assert!(nested_error.contains("action 9 › 1"), "{nested_error}");
+    }
+
+    #[test]
     fn older_files_with_dnd_shortcuts_still_load() {
         let config = Config::parse(
             "[focus]\nfocus_minutes = 30\ndnd_on_shortcut = \"x\"\ndnd_off_shortcut = \"y\"\n",
@@ -474,22 +847,41 @@ mod tests {
 
     #[test]
     fn builds_device_buttons() {
-        let buttons = Config::default().qa_buttons();
+        let buttons = Config::default().qa_buttons(&[]);
         assert_eq!(buttons[0].icon, "\u{e31d}");
         assert!(buttons[0].toggle);
         assert_eq!(buttons[0].icon_active, "\u{e02b}");
         assert_eq!(buttons[2].icon_active, "");
         assert!(!buttons[2].toggle);
         assert_eq!(buttons[3].color, Color::Red.rgb());
+        assert!(!buttons.iter().any(|b| b.back || b.live));
     }
 
     #[test]
-    fn app_icons_only_on_open_buttons() {
+    fn folders_get_a_back_slot_and_stale_paths_are_empty() {
+        let mut config = Config::default();
+        config.actions[8] = folder(
+            "Dev",
+            vec![
+                action("A", "add", ActionKind::None),
+                folder("Inner", vec![action("B", "add", ActionKind::None)]),
+            ],
+        );
+        let top = config.slots(&[]);
+        assert_eq!(top.len(), 9);
+        let dev = config.qa_buttons(&[8]);
+        assert_eq!(dev.len(), 3);
+        assert!(dev[0].back && dev[0].label == "Back");
+        assert_eq!(dev[1].label, "A");
+        assert_eq!(config.qa_buttons(&[8, 1])[1].label, "B");
+        assert!(config.folder(&[0]).is_none(), "Mic isn't a folder");
+        assert!(config.slots(&[8, 5]).is_empty());
+    }
+
+    #[test]
+    fn app_and_image_icons() {
         let config = Config::default();
-        let apps = config.app_icons();
-        assert_eq!(apps.iter().map(|a| a.0).collect::<Vec<_>>(), vec![6, 7, 8]);
-        let buttons = config.qa_buttons();
-        assert_eq!(buttons[6].icon_id, apps[0].1);
+        let buttons = config.qa_buttons(&[]);
         assert_ne!(buttons[6].icon_id, 0);
         assert_eq!(
             buttons[6].icon,
@@ -497,6 +889,22 @@ mod tests {
             "placeholder glyph"
         );
         assert_eq!(buttons[0].icon_id, 0);
+        assert_eq!(
+            config.actions[6].icon_source(),
+            Some(IconSource::App("Octave".into()))
+        );
+
+        let image = action("Logo", "image:logo.png", ActionKind::None);
+        assert_eq!(
+            image.icon_source(),
+            Some(IconSource::Image("logo.png".into()))
+        );
+        assert_ne!(image.icon_id(), 0);
+        assert_eq!(
+            button_for(Slot::Action(&image)).icon,
+            "",
+            "no glyph behind an image"
+        );
 
         let mut bad = Config::default();
         bad.actions[0].icon = APP_ICON.into();
@@ -504,7 +912,7 @@ mod tests {
     }
 
     #[test]
-    fn icon_ids_depend_on_target_and_colour() {
+    fn icon_ids_depend_on_source_and_colour() {
         assert_eq!(icon_id("Slack", 1), icon_id(" Slack ", 1));
         assert_ne!(icon_id("Slack", 1), icon_id("Slack", 2));
         assert_ne!(icon_id("Slack", 1), icon_id("Octave", 1));

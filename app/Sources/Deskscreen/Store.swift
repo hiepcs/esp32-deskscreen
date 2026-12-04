@@ -135,6 +135,16 @@ final class Store: ObservableObject {
         }
     }
 
+    /// Hotkeys need Accessibility for the bridge: show macOS's prompt and the
+    /// System Settings pane where it's switched on.
+    func grantAccessibility() {
+        let client = self.client
+        run("Asking for Accessibility…") { try client.requestAccessibility() }
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     func openLog() {
         guard let path = status?.logPath else { return }
         NSWorkspace.shared.open(URL(fileURLWithPath: path))
