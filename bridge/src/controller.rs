@@ -19,7 +19,9 @@ use crate::text::to_device_text;
 /// Longest live value shown on a button.
 pub const MAX_LIVE_CHARS: usize = 12;
 /// How often a call app's mute state is read from its window.
-pub const MUTE_PROBE_EVERY_MS: u64 = 2_000;
+pub const MUTE_PROBE_EVERY_MS: u64 = 1_000;
+/// A call app that briefly can't be read keeps its last state this long.
+pub const MUTE_UNKNOWN_GRACE_MS: u64 = 5_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
@@ -166,6 +168,8 @@ pub struct Controller {
     live: HashMap<u64, LiveState>,
     /// Call apps' mute states by process, and (last read time, read running).
     app_muted: HashMap<String, Option<bool>>,
+    /// When each app's state was last actually read.
+    app_muted_at: HashMap<String, u64>,
     mute_probed: HashMap<String, (u64, bool)>,
     now_ms: u64,
 }
@@ -187,6 +191,7 @@ impl Controller {
             no_icon: HashSet::new(),
             live: HashMap::new(),
             app_muted: HashMap::new(),
+            app_muted_at: HashMap::new(),
             mute_probed: HashMap::new(),
             now_ms: 0,
         }
@@ -280,6 +285,15 @@ impl Controller {
             Input::AppMuted { process, muted } => {
                 if let Some((_, running)) = self.mute_probed.get_mut(&process) {
                     *running = false;
+                }
+                let known_recently = self
+                    .app_muted_at
+                    .get(&process)
+                    .is_some_and(|at| self.now_ms.saturating_sub(*at) < MUTE_UNKNOWN_GRACE_MS);
+                if muted.is_some() {
+                    self.app_muted_at.insert(process.clone(), self.now_ms);
+                } else if known_recently {
+                    return out; // a brief gap: keep showing the last state
                 }
                 if self.app_muted.get(&process) != Some(&muted) {
                     self.app_muted.insert(process, muted);
@@ -1221,8 +1235,8 @@ mod tests {
                 active: true
             }]
         );
-        assert!(probes(&c.handle(Input::Tick { mono_ms: 2_500 })).is_empty());
-        assert_eq!(probes(&c.handle(Input::Tick { mono_ms: 3_000 })), ["Slack"]);
+        assert!(probes(&c.handle(Input::Tick { mono_ms: 1_900 })).is_empty());
+        assert_eq!(probes(&c.handle(Input::Tick { mono_ms: 2_000 })), ["Slack"]);
 
         // Known state: a press flips it at once and doesn't flash a result.
         let out = press(&mut c, 0);
@@ -1241,11 +1255,19 @@ mod tests {
             .is_empty()
         );
 
-        // The huddle window goes away: unknown, shown as not muted.
+        // A brief gap in reading keeps the state; a long one shows not muted.
+        c.handle(Input::Tick { mono_ms: 10_000 });
         c.handle(Input::AppMuted {
             process: "Slack".into(),
             muted: Some(true),
         });
+        c.handle(Input::Tick { mono_ms: 12_000 });
+        let gap = c.handle(Input::AppMuted {
+            process: "Slack".into(),
+            muted: None,
+        });
+        assert!(gap.messages.is_empty(), "brief gap keeps the state");
+        c.handle(Input::Tick { mono_ms: 15_000 });
         let out = c.handle(Input::AppMuted {
             process: "Slack".into(),
             muted: None,

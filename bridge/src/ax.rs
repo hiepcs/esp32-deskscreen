@@ -27,6 +27,7 @@ unsafe extern "C" {
         value: CFTypeRef,
     ) -> i32;
     fn AXUIElementSetMessagingTimeout(element: AXUIElementRef, seconds: f32) -> i32;
+    fn AXUIElementPerformAction(element: AXUIElementRef, action: CFStringRef) -> i32;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -219,6 +220,64 @@ pub fn probe_with(pid: i32, collect: bool) -> Probe {
         }
     }
     probe
+}
+
+fn open_app(pid: i32) -> Element {
+    // SAFETY: creates a +1 element for the app, released by `Element`.
+    let app = Element(unsafe { AXUIElementCreateApplication(pid) });
+    // SAFETY: valid element; a short timeout keeps a busy app from blocking us.
+    unsafe { AXUIElementSetMessagingTimeout(app.0, 0.25) };
+    app
+}
+
+/// Finds the mute / unmute item in the app's menu bar.
+fn mute_menu_item(app: &Element) -> Option<(Element, String, bool)> {
+    let bar = app.attribute("AXMenuBar")?;
+    // SAFETY: AXMenuBar is an AXUIElement; retain to own it.
+    let bar = Element(unsafe { CFRetain(bar.as_CFTypeRef()) });
+    let started = Instant::now();
+    let mut nodes = 0;
+    let mut stack = vec![(bar, 0)];
+    while let Some((element, depth)) = stack.pop() {
+        nodes += 1;
+        if nodes > MAX_NODES || started.elapsed() > BUDGET {
+            return None;
+        }
+        if element.string("AXRole").as_deref() == Some("AXMenuItem")
+            && let Some(title) = element.string("AXTitle")
+            && let Some(muted) = classify(&title)
+        {
+            return Some((element, title, muted));
+        }
+        if depth < MAX_DEPTH {
+            stack.extend(
+                element
+                    .children("AXChildren")
+                    .into_iter()
+                    .map(|c| (c, depth + 1)),
+            );
+        }
+    }
+    None
+}
+
+/// Clicks the app's own Mute / Unmute menu item without bringing it to the
+/// front. Returns the state it switched to, or `None` if there's no such item
+/// (e.g. not in a meeting) or it can't be pressed.
+pub fn press_mute_menu(pid: i32) -> Option<bool> {
+    if !crate::hotkey::accessibility_granted() {
+        return None;
+    }
+    let app = open_app(pid);
+    let (item, title, muted) = mute_menu_item(&app)?;
+    let press = CFString::new("AXPress");
+    // SAFETY: valid menu item element and action name.
+    let status = unsafe { AXUIElementPerformAction(item.0, press.as_concrete_TypeRef()) };
+    if status != 0 {
+        crate::log!("couldn't press \"{title}\" (AX error {status})");
+        return None;
+    }
+    Some(!muted)
 }
 
 /// The pid of a running process by exact name (e.g. "Slack", "zoom.us").

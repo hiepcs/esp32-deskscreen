@@ -277,7 +277,14 @@ fn run_effects(
                         index,
                         mute,
                     } => {
-                        let ok = effects::app_mute(&mute);
+                        let (ok, now_muted) = effects::app_mute(&mute);
+                        if now_muted.is_some() {
+                            let process = mute.process.clone();
+                            let _ = events.send(Event::Control(controller::Input::AppMuted {
+                                process,
+                                muted: now_muted,
+                            }));
+                        }
                         let _ = events.send(Event::Control(controller::Input::ActionDone {
                             layout,
                             index,

@@ -132,9 +132,26 @@ pub fn frontmost_bundle() -> Option<String> {
     (!id.is_empty() && id != "[ NULL ]").then_some(id)
 }
 
+/// Toggles mute in a call app: clicks its own Mute / Unmute menu item in the
+/// background if it has one (Zoom), otherwise sends its shortcut with the app
+/// briefly in front. Returns (worked, new state if known).
+pub fn app_mute(mute: &AppMute) -> (bool, Option<bool>) {
+    if let Some(pid) = crate::ax::pid_of(&mute.process)
+        && let Some(now_muted) = crate::ax::press_mute_menu(pid)
+    {
+        log!(
+            "{}: pressed its menu item, now {}",
+            mute.process,
+            if now_muted { "muted" } else { "live" }
+        );
+        return (true, Some(now_muted));
+    }
+    (send_mute_shortcut(mute), None)
+}
+
 /// Sends a call app's mute shortcut (bringing it to the front) and then
 /// returns to the app that was in front before.
-pub fn app_mute(mute: &AppMute) -> bool {
+fn send_mute_shortcut(mute: &AppMute) -> bool {
     let previous = frontmost_bundle();
     let sent = press_hotkey(&mute.keys, &mute.app);
     if let Some(bundle) = previous {
