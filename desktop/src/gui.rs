@@ -357,7 +357,12 @@ fn pick_app() -> Option<PathBuf> {
             .set_directory("/Applications")
             .add_filter("Applications", &["app"])
     } else {
-        dialog.add_filter("Programs and shortcuts", &["exe", "lnk"])
+        let dialog = dialog.add_filter("Programs and shortcuts", &["exe", "lnk"]);
+        match std::env::var_os("ProgramData") {
+            Some(data) => dialog
+                .set_directory(PathBuf::from(data).join(r"Microsoft\Windows\Start Menu\Programs")),
+            None => dialog,
+        }
     };
     dialog.pick_file()
 }
@@ -1447,6 +1452,14 @@ fn show_window(window: &MainWindow) {
     os::set_dock_visible(true);
     let _ = window.show();
     os::bring_to_front();
+    #[cfg(windows)]
+    {
+        use slint::winit_030::WinitWindowAccessor;
+        window.window().with_winit_window(|w| {
+            w.set_minimized(false);
+            w.focus_window();
+        });
+    }
     // The Dock policy change lands a moment later; activate again then.
     slint::Timer::single_shot(Duration::from_millis(150), os::bring_to_front);
 }
@@ -1710,7 +1723,9 @@ pub fn run(engine: Engine, show_now: bool) -> Result<(), String> {
                 show_window(&window);
             }
             if tray_slot.borrow().is_none() {
-                let builder = tray_icon::TrayIconBuilder::new();
+                // Windows: a left click opens the window, a right click the menu.
+                let builder = tray_icon::TrayIconBuilder::new()
+                    .with_menu_on_left_click(cfg!(target_os = "macos"));
                 #[cfg(target_os = "macos")]
                 let builder = builder.with_icon_templated(tray_icon_image());
                 #[cfg(not(target_os = "macos"))]
@@ -1722,6 +1737,18 @@ pub fn run(engine: Engine, show_now: bool) -> Result<(), String> {
                 {
                     Ok(icon) => *tray_slot.borrow_mut() = Some(icon),
                     Err(error) => log!("tray icon: {error}"),
+                }
+            }
+            while let Ok(event) = tray_icon::TrayIconEvent::receiver().try_recv() {
+                if let tray_icon::TrayIconEvent::Click {
+                    button: tray_icon::MouseButton::Left,
+                    button_state: tray_icon::MouseButtonState::Up,
+                    ..
+                } = event
+                    && !cfg!(target_os = "macos")
+                    && let Some(window) = w.upgrade()
+                {
+                    show_window(&window);
                 }
             }
             while let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {

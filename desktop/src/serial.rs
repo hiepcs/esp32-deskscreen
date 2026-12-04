@@ -42,6 +42,7 @@ pub fn discover() -> Result<Option<String>, String> {
 pub fn open(path: &str) -> serialport::Result<Box<dyn SerialPort>> {
     let mut port = serialport::new(path, BAUD)
         .timeout(Duration::from_millis(200))
+        .dtr_on_open(false)
         .open()?;
     port.write_data_terminal_ready(false)?;
     port.write_request_to_send(true)?;

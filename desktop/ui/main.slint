@@ -530,8 +530,9 @@ export component MainWindow inherits Window {
                 HorizontalLayout { spacing: 8px;
                     Button { text: "Choose Image…"; clicked => { root.choose-image(); root.icon-picker-open = false; } }
                     Rectangle {}
-                    emoji := LineEdit { placeholder-text: "Emoji"; width: 80px; }
-                    Button { text: "Use"; enabled: emoji.text != ""; clicked => { root.use-emoji(emoji.text); root.icon-picker-open = false; } } }
+                    if is-mac: HorizontalLayout { spacing: 8px;
+                        emoji := LineEdit { placeholder-text: "Emoji"; width: 80px; }
+                        Button { text: "Use"; enabled: emoji.text != ""; clicked => { root.use-emoji(emoji.text); root.icon-picker-open = false; } } } }
                 LineEdit { placeholder-text: "Search icons"; edited(t) => { root.search-icons(t); } }
                 ScrollView {
                     Rectangle {

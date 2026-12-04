@@ -1,19 +1,44 @@
-//! Windows. Stage 1 stubs with the same API as `platform::macos`, so the
-//! platform-neutral code builds for Windows; filled in by the Windows port
-//! (SMTC for Now Playing, Core Audio, SendInput, UI Automation, Run key).
+//! Windows: the same API as `platform::macos`. Now Playing through media
+//! sessions (GSMTC), Core Audio, SendInput, PowerShell commands, the Run key.
+//! Not on Windows: Shortcuts (use a command instead), reading a call app's
+//! mute state (the button sends the app's shortcut), emoji pictures.
 
-use std::io;
+mod apps;
+mod audio;
+mod input;
+mod media;
+mod service;
+mod system;
+
 use std::path::PathBuf;
-use std::time::Duration;
 
 use image::RgbaImage;
 
-use crate::hotkey::Hotkey;
-use crate::now_playing::StreamLine;
-use crate::protocol::Action;
-use crate::volume::VolumeReading;
+pub use apps::{activate_app, app_icon, frontmost_app, open, start_menu_shortcuts};
+pub use audio::{set_mic_muted, volume, volume_step};
+pub use input::post_hotkey;
+pub use media::{AppNames, media_command, start_now_playing};
+pub use service::{install_service, set_starts_at_login, starts_at_login, uninstall_service};
+pub use system::{
+    attach_console, display_asleep, display_sleep, lock_screen, notify, reveal, shell, shell_output,
+};
 
 pub const SHORTCUTS_SUPPORTED: bool = false;
+
+/// COM for this thread (once per thread; a thread that already has COM keeps it).
+pub(crate) fn com_init() {
+    thread_local! {
+        static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    DONE.with(|done| {
+        if !done.get() {
+            use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+            // SAFETY: never uninitialised; S_FALSE / RPC_E_CHANGED_MODE are fine.
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            done.set(true);
+        }
+    });
+}
 
 fn app_data() -> PathBuf {
     std::env::var_os("APPDATA")
@@ -31,62 +56,6 @@ pub fn log_file() -> PathBuf {
     support_dir().join("logs").join("deskscreen.log")
 }
 
-pub fn start_now_playing(
-    _sink: impl Fn(StreamLine) -> bool + Send + 'static,
-) -> Result<(), String> {
-    Err("Now Playing isn't available on Windows yet".into())
-}
-
-pub fn media_command(_action: Action) -> bool {
-    false
-}
-
-/// App ids → display names.
-#[derive(Default)]
-pub struct AppNames;
-
-impl AppNames {
-    pub fn name(&mut self, id: &str) -> String {
-        id.rsplit(['\\', '/', '!'])
-            .next()
-            .unwrap_or(id)
-            .trim_end_matches(".exe")
-            .to_owned()
-    }
-}
-
-pub fn volume() -> Option<(VolumeReading, Option<u8>)> {
-    None
-}
-
-pub fn volume_step(_up: bool) -> Option<VolumeReading> {
-    None
-}
-
-pub fn set_mic_muted(_muted: bool) -> bool {
-    false
-}
-
-pub fn display_asleep() -> bool {
-    false
-}
-
-pub fn display_sleep() -> bool {
-    false
-}
-
-pub fn lock_screen() -> bool {
-    false
-}
-
-pub fn open(_target: &str) -> bool {
-    false
-}
-
-pub fn app_icon(_target: &str) -> Option<RgbaImage> {
-    None
-}
-
 pub fn render_emoji(_text: &str) -> Option<RgbaImage> {
     None
 }
@@ -95,17 +64,7 @@ pub fn open_image(path: &std::path::Path) -> Option<RgbaImage> {
     image::open(path).ok().map(|image| image.to_rgba8())
 }
 
-pub fn frontmost_app() -> Option<String> {
-    None
-}
-
-pub fn activate_app(_id: &str) {}
-
-pub fn notify(_title: &str, _body: &str) {}
-
 pub fn open_accessibility_settings() {}
-
-pub fn reveal(_path: &std::path::Path) {}
 
 pub fn bring_to_front() {}
 
@@ -116,18 +75,6 @@ pub fn hide_app() {}
 pub fn watch_reopen() {}
 
 pub fn take_reopened() -> bool {
-    false
-}
-
-pub fn shell(_command: &str) -> bool {
-    false
-}
-
-pub fn shell_output(_command: &str, _timeout: Duration) -> Option<String> {
-    None
-}
-
-pub fn post_hotkey(_hotkey: &Hotkey) -> bool {
     false
 }
 
@@ -144,10 +91,13 @@ pub fn shortcut_names() -> Vec<String> {
     Vec::new()
 }
 
-pub fn run_shortcut(_name: &str) -> bool {
+pub fn run_shortcut(name: &str) -> bool {
+    crate::log!("Shortcuts are macOS only (\"{name}\"); use a command button instead");
     false
 }
 
+/// Reading a call app's mute state isn't available on Windows yet: the
+/// button sends the app's shortcut and shows no state.
 pub fn probe_mute(_process: &str) -> Option<bool> {
     None
 }
@@ -157,25 +107,7 @@ pub fn press_mute(_process: &str) -> Option<bool> {
 }
 
 pub fn probe_mute_debug(process: &str) -> Result<serde_json::Value, String> {
-    Err(format!("reading {process} isn't available on Windows yet"))
-}
-
-pub fn install_service() -> io::Result<PathBuf> {
-    Err(io::Error::other(
-        "start at login isn't available on Windows yet",
-    ))
-}
-
-pub fn uninstall_service() -> io::Result<()> {
-    Ok(())
-}
-
-pub fn starts_at_login() -> bool {
-    false
-}
-
-pub fn set_starts_at_login(_on: bool) -> io::Result<()> {
-    Err(io::Error::other(
-        "start at login isn't available on Windows yet",
+    Err(format!(
+        "reading {process}'s mute state isn't available on Windows yet"
     ))
 }

@@ -125,6 +125,11 @@ impl Mute {
         };
         match self {
             Mute::System => None,
+            // Windows: the app is found by its process name.
+            Mute::Slack if cfg!(windows) => preset("ctrl+shift+space", "slack", "slack"),
+            Mute::Zoom if cfg!(windows) => preset("option+a", "Zoom", "Zoom"),
+            Mute::Teams if cfg!(windows) => preset("ctrl+shift+m", "ms-teams", "ms-teams"),
+            Mute::Chime if cfg!(windows) => preset("ctrl+y", "Chime", "Chime"),
             Mute::Slack => preset("cmd+shift+space", "Slack", "Slack"),
             Mute::Zoom => preset("cmd+shift+a", "zoom.us", "zoom.us"),
             Mute::Teams => preset("cmd+shift+m", "Microsoft Teams", "MSTeams"),
@@ -345,9 +350,17 @@ impl Default for Config {
                 },
                 builtin("Play / Pause", "play_arrow", Builtin::PlayPause),
                 builtin("Next track", "skip_next", Builtin::NextTrack),
-                open("Octave", APP_ICON, Color::Gray, "Octave"),
+                if cfg!(windows) {
+                    open("Spotify", APP_ICON, Color::Gray, "Spotify")
+                } else {
+                    open("Octave", APP_ICON, Color::Gray, "Octave")
+                },
                 open("Slack", APP_ICON, Color::Gray, "Slack"),
-                open("Outlook", APP_ICON, Color::Gray, "Microsoft Outlook"),
+                if cfg!(windows) {
+                    open("Outlook", APP_ICON, Color::Gray, "Outlook")
+                } else {
+                    open("Outlook", APP_ICON, Color::Gray, "Microsoft Outlook")
+                },
             ],
             focus: Focus::default(),
         }
@@ -916,6 +929,18 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn windows_mute_targets() {
+        let zoom = Mute::Zoom.app().unwrap();
+        assert_eq!(
+            (zoom.keys.as_str(), zoom.app.as_str()),
+            ("option+a", "Zoom")
+        );
+        assert_eq!(Mute::Teams.app().unwrap().keys, "ctrl+shift+m");
+    }
+
+    #[test]
+    #[cfg(not(windows))]
     fn mute_targets() {
         assert_eq!(Mute::System.app(), None);
         let slack = Mute::Slack.app().unwrap();

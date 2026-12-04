@@ -1,3 +1,6 @@
+// Windows: a windowed app (no console); CLI commands attach to the caller's.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::thread;
@@ -14,17 +17,25 @@ USAGE:
   deskscreen                     open Deskscreen (tray icon + window)
   deskscreen --background        start without showing the window (login)
   deskscreen run [--port PORT]   engine only, no window
-  deskscreen install     copy this binary and start the login service
-  deskscreen uninstall   stop and remove the login service
-  deskscreen snapshot OUT.png   save what the panel shows (needs a running bridge)
-  deskscreen tap X Y            simulate a touch (needs a running bridge)
-  deskscreen hold X Y           simulate a 1 s press (needs a running bridge)
-  deskscreen touchlog on|off    log every real touch to the bridge log
-  deskscreen swipe X1 Y1 X2 Y2  simulate a drag (needs a running bridge)
+  deskscreen install            start at login, and start now in the background
+  deskscreen uninstall          don't start at login any more
+  deskscreen snapshot OUT.png   save what the panel shows (Deskscreen running)
+  deskscreen tap X Y            simulate a touch (Deskscreen running)
+  deskscreen hold X Y           simulate a 1 s press (Deskscreen running)
+  deskscreen touchlog on|off    log every real touch to the log
+  deskscreen swipe X1 Y1 X2 Y2  simulate a drag (Deskscreen running)
 ";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // (Old macOS passes -psn_… when opened from Finder.)
+    let args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with("-psn_"))
+        .collect();
+    #[cfg(windows)]
+    if args.first().is_some_and(|a| a != "--background") {
+        os::attach_console();
+    }
     let result = match args.first().map(String::as_str) {
         // The app: engine + tray + window. A second launch just shows the window.
         None | Some("--background") => {
