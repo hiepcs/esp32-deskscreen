@@ -108,7 +108,11 @@ pub fn press_hotkey(keys: &str, app: &str) -> bool {
         }
         std::thread::sleep(Duration::from_millis(400)); // let it come to the front
     }
-    hotkey::post(hotkey)
+    let sent = hotkey::post(hotkey);
+    if sent {
+        log!("hotkey \"{keys}\" sent");
+    }
+    sent
 }
 
 fn run_builtin(builtin: Builtin, ctx: &Context) -> bool {

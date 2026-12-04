@@ -20,12 +20,21 @@ final class Store: ObservableObject {
     private var applyingRemote = false
     private var pendingSave: Task<Void, Never>?
     private var poller: Task<Void, Never>?
+    /// Set by Grant: macOS applies an Accessibility grant to a process only when
+    /// it starts, so the bridge is restarted once you come back from Settings.
+    private var awaitingAccessibility = false
+    private var activationObserver: NSObjectProtocol?
 
     var bridgeRunning: Bool { status != nil }
     var screenConnected: Bool { status?.connected == true }
 
     func start() {
         guard poller == nil else { return }
+        activationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.cameBackToApp() }
+        }
         poller = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refresh()
@@ -137,7 +146,14 @@ final class Store: ObservableObject {
 
     /// Hotkeys need Accessibility for the bridge: show macOS's prompt and the
     /// System Settings pane where it's switched on.
+    private func cameBackToApp() {
+        guard awaitingAccessibility else { return }
+        awaitingAccessibility = false
+        if status?.accessibility == false { restartBridge() }
+    }
+
     func grantAccessibility() {
+        awaitingAccessibility = true
         let client = self.client
         run("Asking for Accessibility…") { try client.requestAccessibility() }
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
