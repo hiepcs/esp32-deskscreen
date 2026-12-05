@@ -148,6 +148,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn picks_the_ch340_callout_device() {
         let ports = vec![
             usb("/dev/tty.usbserial-20110", 0x1a86, 0x7523),
@@ -159,6 +160,13 @@ mod tests {
             Ok(Some("/dev/cu.usbserial-20110".into()))
         );
         assert_eq!(choose_port(&[]), Ok(None));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn picks_the_ch340_com_port() {
+        let ports = vec![usb("COM1", 0x1234, 0x5678), usb("COM5", 0x1a86, 0x7523)];
+        assert_eq!(choose_port(&ports), Ok(Some("COM5".into())));
     }
 
     #[test]

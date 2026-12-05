@@ -1782,13 +1782,8 @@ mod tests {
 
     #[test]
     fn records_shortcuts_from_key_events() {
-        // On a Mac Slint reports ⌘ as `control`.
-        let (cmd, ctrl) = if cfg!(target_os = "macos") {
-            (true, false)
-        } else {
-            (false, true)
-        };
-        let keys = shortcut_from_event("a", cmd, false, true, ctrl).unwrap();
+        // Slint's `control` is ⌘ on a Mac and Ctrl elsewhere.
+        let keys = shortcut_from_event("a", true, false, true, false).unwrap();
         assert_eq!(
             keys,
             if cfg!(target_os = "macos") {

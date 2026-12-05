@@ -1035,7 +1035,9 @@ mod tests {
         assert_eq!(buttons[0].icon_id, 0);
         assert_eq!(
             config.actions[6].icon_source(),
-            Some(IconSource::App("Octave".into()))
+            Some(IconSource::App(
+                if cfg!(windows) { "Spotify" } else { "Octave" }.into()
+            ))
         );
 
         let image = action("Logo", "image:logo.png", ActionKind::None);

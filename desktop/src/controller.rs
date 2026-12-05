@@ -837,7 +837,7 @@ mod tests {
                 layout,
                 index: 6,
                 kind: ActionKind::Open {
-                    target: "Octave".into()
+                    target: if cfg!(windows) { "Spotify" } else { "Octave" }.into()
                 }
             }]
         );
@@ -1189,6 +1189,10 @@ mod tests {
             .collect()
     }
 
+    fn slack_process() -> String {
+        Mute::Slack.app().unwrap().process
+    }
+
     #[test]
     fn app_mute_sends_the_apps_shortcut_not_the_system_mic() {
         let mut c = connected(slack_mic());
@@ -1196,7 +1200,7 @@ mod tests {
         let out = press(&mut c, 0);
         assert!(matches!(
             &out.effects[..],
-            [Effect::AppMute { index: 0, mute, .. }] if mute.keys == "cmd+shift+space" && mute.app == "Slack"
+            [Effect::AppMute { index: 0, mute, .. }] if Some(mute) == Mute::Slack.app().as_ref()
         ));
         // Unknown state: the press flashes a result like a normal button.
         let out = c.handle(Input::ActionDone {
@@ -1217,14 +1221,17 @@ mod tests {
     #[test]
     fn app_mute_state_is_read_from_the_app_and_shown() {
         let mut c = connected(slack_mic());
-        assert_eq!(probes(&c.handle(Input::Tick { mono_ms: 1_000 })), ["Slack"]);
+        assert_eq!(
+            probes(&c.handle(Input::Tick { mono_ms: 1_000 })),
+            [slack_process()]
+        );
         assert!(
             probes(&c.handle(Input::Tick { mono_ms: 1_500 })).is_empty(),
             "still reading"
         );
         let layout = c.layout;
         let out = c.handle(Input::AppMuted {
-            process: "Slack".into(),
+            process: slack_process(),
             muted: Some(true),
         });
         assert_eq!(
@@ -1236,7 +1243,10 @@ mod tests {
             }]
         );
         assert!(probes(&c.handle(Input::Tick { mono_ms: 1_900 })).is_empty());
-        assert_eq!(probes(&c.handle(Input::Tick { mono_ms: 2_000 })), ["Slack"]);
+        assert_eq!(
+            probes(&c.handle(Input::Tick { mono_ms: 2_000 })),
+            [slack_process()]
+        );
 
         // Known state: a press flips it at once and doesn't flash a result.
         let out = press(&mut c, 0);
@@ -1258,18 +1268,18 @@ mod tests {
         // A brief gap in reading keeps the state; a long one shows not muted.
         c.handle(Input::Tick { mono_ms: 10_000 });
         c.handle(Input::AppMuted {
-            process: "Slack".into(),
+            process: slack_process(),
             muted: Some(true),
         });
         c.handle(Input::Tick { mono_ms: 12_000 });
         let gap = c.handle(Input::AppMuted {
-            process: "Slack".into(),
+            process: slack_process(),
             muted: None,
         });
         assert!(gap.messages.is_empty(), "brief gap keeps the state");
         c.handle(Input::Tick { mono_ms: 15_000 });
         let out = c.handle(Input::AppMuted {
-            process: "Slack".into(),
+            process: slack_process(),
             muted: None,
         });
         assert_eq!(
