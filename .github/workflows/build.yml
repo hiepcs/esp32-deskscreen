@@ -1,0 +1,74 @@
+# Builds and tests everything on every push; the builds are downloadable from
+# the run's "Artifacts" (Deskscreen-windows, Deskscreen-macos, firmware).
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p deskscreen
+      - run: cargo build --release -p deskscreen
+      - name: Collect
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/deskscreen.exe dist/Deskscreen.exe
+          Copy-Item desktop/assets/AppIcon.ico dist/Deskscreen.ico
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Deskscreen-windows
+          path: dist/
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p deskscreen
+      - run: scripts/build-mac-app.sh --universal
+      - name: Zip
+        run: ditto -c -k --keepParent target/release/Deskscreen.app Deskscreen-macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Deskscreen-macos
+          path: Deskscreen-macos.zip
+
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('firmware/platformio.ini') }}
+      - run: pip install platformio
+      - run: pio test -e native
+        working-directory: firmware
+      - run: pio run -e deskscreen
+        working-directory: firmware
+      - name: Collect
+        run: |
+          mkdir -p dist
+          B=firmware/.pio/build/deskscreen
+          cp $B/firmware.bin $B/bootloader.bin $B/partitions.bin dist/
+          cp ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: dist/
