@@ -36,6 +36,7 @@ pub fn press_hotkey(keys: &str, app: &str) -> bool {
     };
     if !os::accessibility_granted() {
         log!("hotkey \"{keys}\": needs Accessibility permission (Deskscreen → Status)");
+        ask_for_accessibility_once();
         return false;
     }
     if !app.trim().is_empty() {
@@ -49,6 +50,19 @@ pub fn press_hotkey(keys: &str, app: &str) -> bool {
         log!("hotkey \"{keys}\" sent");
     }
     sent
+}
+
+/// The first time a button needs Accessibility, macOS's prompt is shown (with
+/// a button to open System Settings) instead of failing silently.
+fn ask_for_accessibility_once() {
+    static ASKED: std::sync::Once = std::sync::Once::new();
+    ASKED.call_once(|| {
+        os::request_accessibility();
+        os::notify(
+            "Deskscreen needs Accessibility",
+            "Switch on Deskscreen in System Settings → Privacy & Security → Accessibility for hotkey and mute buttons.",
+        );
+    });
 }
 
 /// Toggles mute in a call app: clicks its own Mute / Unmute control in the
