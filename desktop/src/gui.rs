@@ -63,12 +63,20 @@ fn nearest(choices: &[(u32, &str)], value: u32) -> usize {
     choices
         .iter()
         .enumerate()
-        .min_by_key(|(_, (v, _))| if (*v == 0) != (value == 0) { u32::MAX } else { v.abs_diff(value) })
+        .min_by_key(|(_, (v, _))| {
+            if (*v == 0) != (value == 0) {
+                u32::MAX
+            } else {
+                v.abs_diff(value)
+            }
+        })
         .map_or(0, |(i, _)| i)
 }
 
 fn half_hours() -> Vec<SharedString> {
-    (0..48).map(|i| format!("{:02}:{:02}", i / 2, i % 2 * 30).into()).collect()
+    (0..48)
+        .map(|i| format!("{:02}:{:02}", i / 2, i % 2 * 30).into())
+        .collect()
 }
 
 const COLORS: [Color; 9] = [
@@ -853,6 +861,41 @@ fn refresh_status(window: &MainWindow) {
         window.set_sessions_today(status.sessions_today as i32);
         window.set_accessibility(os::accessibility_granted());
         window.set_start_at_login(os::starts_at_login());
+        let firmware = status.firmware.clone().unwrap_or_default();
+        window.set_bundled_firmware(
+            if crate::flash::bundled() {
+                crate::flash::BUNDLED_VERSION
+            } else {
+                ""
+            }
+            .into(),
+        );
+        window.set_update_available(status.connected && crate::flash::update_available(&firmware));
+        let (flashing, progress, text) = match &status.flash {
+            None => (false, 0.0, String::new()),
+            Some(crate::flash::Progress::Connecting) => {
+                (true, 0.0, "Connecting to the screen…".into())
+            }
+            Some(crate::flash::Progress::Writing(p)) => (
+                true,
+                *p,
+                format!("Updating the screen… {}%", (p * 100.0).round()),
+            ),
+            Some(crate::flash::Progress::Restarting) => {
+                (true, 1.0, "Restarting the screen…".into())
+            }
+            Some(crate::flash::Progress::Done) => (
+                false,
+                1.0,
+                format!("Screen updated to {}.", crate::flash::BUNDLED_VERSION),
+            ),
+            Some(crate::flash::Progress::Failed(e)) => {
+                (false, 0.0, format!("Screen update failed: {e}"))
+            }
+        };
+        window.set_flashing(flashing);
+        window.set_flash_progress(progress);
+        window.set_flash_text(text.into());
         let s = status.settings.unwrap_or_default();
         window.set_flip(s.flip);
         window.set_nav_tabs(s.nav_tabs);
@@ -1416,7 +1459,9 @@ fn wire(window: &MainWindow) {
                 })
             }
             "saver_off_index" => {
-                patch.saver_off = SAVER_OFF.get(value as usize).map(|(minutes, _)| *minutes as u16)
+                patch.saver_off = SAVER_OFF
+                    .get(value as usize)
+                    .map(|(minutes, _)| *minutes as u16)
             }
             _ => return,
         }
@@ -1455,12 +1500,33 @@ fn wire(window: &MainWindow) {
     let w = window.as_weak();
     window.on_set_photo_every(move |index| {
         let Some(window) = w.upgrade() else { return };
-        let Some((secs, _)) = PHOTO_EVERY.get(index as usize) else { return };
+        let Some((secs, _)) = PHOTO_EVERY.get(index as usize) else {
+            return;
+        };
         with_state(|state| {
             state.config.screensaver.every_secs = *secs;
             state.apply();
         });
         refresh_status(&window);
+    });
+
+    let w = window.as_weak();
+    window.on_update_screen(move || {
+        let confirmed = rfd::MessageDialog::new()
+            .set_title("Update the screen?")
+            .set_description(format!(
+                "Deskscreen writes firmware {} to the screen over USB. Keep it plugged in; it takes about a minute.",
+                crate::flash::BUNDLED_VERSION
+            ))
+            .set_buttons(rfd::MessageButtons::OkCancelCustom("Update".into(), "Cancel".into()))
+            .show();
+        if confirmed != rfd::MessageDialogResult::Custom("Update".into()) {
+            return;
+        }
+        with_state(|state| state.engine.update_screen());
+        if let Some(window) = w.upgrade() {
+            refresh_status(&window);
+        }
     });
 
     window.on_grant_accessibility(|| {
@@ -1683,10 +1749,16 @@ fn build_window(engine: Engine) -> Result<MainWindow, String> {
     )));
     window.set_half_hours(ModelRc::new(VecModel::from(half_hours())));
     window.set_saver_off_titles(ModelRc::new(VecModel::from(
-        SAVER_OFF.iter().map(|(_, t)| SharedString::from(*t)).collect::<Vec<_>>(),
+        SAVER_OFF
+            .iter()
+            .map(|(_, t)| SharedString::from(*t))
+            .collect::<Vec<_>>(),
     )));
     window.set_photo_every_titles(ModelRc::new(VecModel::from(
-        PHOTO_EVERY.iter().map(|(_, t)| SharedString::from(*t)).collect::<Vec<_>>(),
+        PHOTO_EVERY
+            .iter()
+            .map(|(_, t)| SharedString::from(*t))
+            .collect::<Vec<_>>(),
     )));
     window.set_mute_titles(ModelRc::new(VecModel::from(
         mute_titles()

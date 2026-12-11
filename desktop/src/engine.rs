@@ -4,6 +4,7 @@
 
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -23,7 +24,7 @@ use crate::protocol::{
 use crate::serial::{self, LineReader, ReadOutcome};
 use crate::session::{Clock, Environment, Input, Session};
 use crate::volume::VolumeReading;
-use crate::{appicon, artwork, log, saver};
+use crate::{appicon, artwork, flash, log, saver};
 
 use serialport::SerialPort;
 
@@ -39,6 +40,8 @@ pub enum UiRequest {
     SetConfig(Config, Sender<Result<(), String>>),
     /// Change settings stored on the screen.
     SetSettings(SettingsPatch),
+    /// Write the bundled firmware to the screen.
+    UpdateScreen,
 }
 
 /// What the window shows; refreshed by the engine a few times a second.
@@ -53,6 +56,8 @@ pub struct Status {
     pub log_path: PathBuf,
     pub settings: Option<DeviceSettings>,
     pub sessions_today: u32,
+    /// The last (or current) screen update.
+    pub flash: Option<flash::Progress>,
 }
 
 /// A running engine.
@@ -83,16 +88,28 @@ impl Engine {
     pub fn set_settings(&self, patch: SettingsPatch) {
         let _ = self.events.send(Event::Ui(UiRequest::SetSettings(patch)));
     }
+
+    /// Starts writing the bundled firmware to the screen (progress in `status().flash`).
+    pub fn update_screen(&self) {
+        let _ = self.events.send(Event::Ui(UiRequest::UpdateScreen));
+    }
 }
 
 enum Event {
     Input(Input),
     Control(controller::Input),
-    Device { generation: u64, event: DeviceEvent },
-    SerialLost { generation: u64 },
+    Device {
+        generation: u64,
+        event: DeviceEvent,
+    },
+    SerialLost {
+        generation: u64,
+    },
     Ui(UiRequest),
     /// A screensaver photo, prepared off the loop (`None`: couldn't read it).
     Photo(Option<Vec<u8>>),
+    /// The screen update finished (the port is free again).
+    FlashDone,
 }
 
 struct MacEnvironment {
@@ -307,10 +324,16 @@ fn run_effects(
     }
 }
 
-fn spawn_serial_reader(port: Box<dyn SerialPort>, generation: u64, events: Sender<Event>) {
+fn spawn_serial_reader(
+    port: Box<dyn SerialPort>,
+    generation: u64,
+    events: Sender<Event>,
+    stop: Arc<AtomicBool>,
+) {
     thread::spawn(move || {
         let mut reader = LineReader::new(port);
-        loop {
+        // Reads time out every 200 ms, so a closed link frees the port quickly.
+        while !stop.load(Ordering::SeqCst) {
             match reader.read_line() {
                 Ok(ReadOutcome::Line(line)) => {
                     let event = decode_device(&line);
@@ -335,6 +358,14 @@ struct Link {
     path: String,
     generation: u64,
     firmware: Option<String>,
+    /// Tells the reader thread to let go of its copy of the port.
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
 }
 
 fn try_connect(explicit: Option<&str>, generation: u64, events: &Sender<Event>) -> Option<Link> {
@@ -363,9 +394,11 @@ fn try_connect(explicit: Option<&str>, generation: u64, events: &Sender<Event>) 
             return None;
         }
     };
-    spawn_serial_reader(reader, generation, events.clone());
+    let stop = Arc::new(AtomicBool::new(false));
+    spawn_serial_reader(reader, generation, events.clone(), stop.clone());
     log!("connected to {path} at {} baud", serial::BAUD);
     Some(Link {
+        stop,
         port,
         path,
         generation,
@@ -472,6 +505,8 @@ fn event_loop(
     let mut time_sync = saver::TimeSync::default();
     let mut photos = saver::Photos::new(clock().epoch_ms);
     let mut h24 = os::uses_24_hour_clock();
+    let flash_progress: flash::Shared = Arc::new(Mutex::new(None));
+    let mut flashing = false;
     let mut h24_checked = Instant::now();
 
     loop {
@@ -483,7 +518,10 @@ fn event_loop(
             // Nothing can ack art without a device; `ready` resends it anyway.
             outbox.clear();
         }
-        if link.is_none() && last_connect_attempt.is_none_or(|at| at.elapsed() >= RECONNECT_EVERY) {
+        if link.is_none()
+            && !flashing
+            && last_connect_attempt.is_none_or(|at| at.elapsed() >= RECONNECT_EVERY)
+        {
             last_connect_attempt = Some(Instant::now());
             generation += 1;
             link = try_connect(explicit_port.as_deref(), generation, events);
@@ -564,8 +602,7 @@ fn event_loop(
                     photos.saver(on, mode);
                 }
                 DeviceEvent::Message(DeviceMessage::SaverPhotoAck { id, ofs, ok }) => {
-                    let (next, notice) =
-                        outbox.ack(AckKey::Photo { id, ofs }, ok, clock().mono_ms);
+                    let (next, notice) = outbox.ack(AckKey::Photo { id, ofs }, ok, clock().mono_ms);
                     log_notice(notice);
                     send(&mut link, &next);
                 }
@@ -600,6 +637,49 @@ fn event_loop(
                 if controller.settings().is_some() {
                     control_input = Some(controller::Input::SetSettings(patch));
                 }
+            }
+            Some(Event::Ui(UiRequest::UpdateScreen)) if !flashing => {
+                let port = link
+                    .as_ref()
+                    .map(|l| l.path.clone())
+                    .or_else(|| explicit_port.clone())
+                    .or_else(|| serial::discover().ok().flatten());
+                match port {
+                    Some(port) => {
+                        log!(
+                            "updating the screen on {port} to firmware {}",
+                            flash::BUNDLED_VERSION
+                        );
+                        // Close our connection: the flasher needs the port.
+                        link = None;
+                        outbox.clear();
+                        flashing = true;
+                        let shared = flash_progress.clone();
+                        let events = events.clone();
+                        thread::spawn(move || {
+                            // Let the serial reader let go of the port.
+                            thread::sleep(Duration::from_millis(600));
+                            let result = flash::flash(&port, &shared);
+                            let progress = match result {
+                                Ok(()) => flash::Progress::Done,
+                                Err(error) => flash::Progress::Failed(error),
+                            };
+                            log!("screen update: {progress:?}");
+                            *shared.lock().unwrap_or_else(|p| p.into_inner()) = Some(progress);
+                            let _ = events.send(Event::FlashDone);
+                        });
+                    }
+                    None => {
+                        *flash_progress.lock().unwrap_or_else(|p| p.into_inner()) =
+                            Some(flash::Progress::Failed(
+                                "no screen found: plug it in with a data USB cable".into(),
+                            ));
+                    }
+                }
+            }
+            Some(Event::FlashDone) => {
+                flashing = false;
+                last_connect_attempt = None;
             }
             Some(Event::Photo(jpeg)) => {
                 let id = photos.prepared(clock().mono_ms, jpeg.is_some());
@@ -654,6 +734,10 @@ fn event_loop(
             log_path: paths.log_file.clone(),
             settings: controller.settings(),
             sessions_today: controller.sessions_today(),
+            flash: flash_progress
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone(),
         };
 
         if last_tick.elapsed() >= TICK {
@@ -667,12 +751,13 @@ fn event_loop(
                 timed.extend(time_sync.tick(chrono::Local::now().naive_local(), h24));
                 let screensaver = &controller.config().screensaver;
                 let folder = screensaver.folder(&paths.support_dir);
-                if let Some(path) =
-                    photos.due(clock().mono_ms, screensaver.every_secs, || saver::list_photos(&folder))
-                {
+                if let Some(path) = photos.due(clock().mono_ms, screensaver.every_secs, || {
+                    saver::list_photos(&folder)
+                }) {
                     let events = events.clone();
                     thread::spawn(move || {
-                        let jpeg = os::open_image(&path).and_then(|image| saver::prepare_photo(&image));
+                        let jpeg =
+                            os::open_image(&path).and_then(|image| saver::prepare_photo(&image));
                         if jpeg.is_none() {
                             log!("screensaver: couldn't use {}", path.display());
                         }
@@ -728,9 +813,14 @@ fn event_loop(
                 Some(Request::Swipe { x1, y1, x2, y2 }) => {
                     send(&mut link, &[HostMessage::DebugSwipe { x1, y1, x2, y2 }]);
                 }
+                Some(Request::UpdateScreen) => {
+                    let _ = events.send(Event::Ui(UiRequest::UpdateScreen));
+                }
                 Some(Request::Raw(line)) => {
                     if let Some(active) = link.as_mut() {
-                        let _ = active.port.write_all(format!("{}\n", line.trim()).as_bytes());
+                        let _ = active
+                            .port
+                            .write_all(format!("{}\n", line.trim()).as_bytes());
                     }
                 }
                 None => {}

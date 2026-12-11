@@ -25,6 +25,7 @@ USAGE:
   deskscreen touchlog on|off    log every real touch to the log
   deskscreen swipe X1 Y1 X2 Y2  simulate a drag (Deskscreen running)
   deskscreen send JSON          debug: send one raw line to the screen
+  deskscreen update-screen      write this app's firmware to the screen (Deskscreen running)
 ";
 
 fn main() -> ExitCode {
@@ -80,10 +81,12 @@ fn main() -> ExitCode {
             Some(out) => snapshot(PathBuf::from(out)),
             None => return usage(),
         },
-        Some("tap" | "hold" | "swipe" | "touchlog" | "send") => match control::parse(&args.join(" ")) {
-            Some(request) => control::submit(&os::support_dir(), &request),
-            None => return usage(),
-        },
+        Some("tap" | "hold" | "swipe" | "touchlog" | "send" | "update-screen") => {
+            match control::parse(&args.join(" ")) {
+                Some(request) => control::submit(&os::support_dir(), &request),
+                None => return usage(),
+            }
+        }
         _ => return usage(),
     };
     match result {

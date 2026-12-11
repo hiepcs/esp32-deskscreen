@@ -1,7 +1,7 @@
 // Deskscreen's configuration window (Mac and Windows). All state lives in
 // Rust (src/gui.rs); this file only lays it out and forwards edits.
 
-import { Button, LineEdit, ComboBox, Switch, SpinBox, Slider, ScrollView, CheckBox, VerticalBox, HorizontalBox, GroupBox, StandardButton } from "std-widgets.slint";
+import { Button, LineEdit, ComboBox, Switch, SpinBox, Slider, ProgressIndicator, ScrollView, CheckBox, VerticalBox, HorizontalBox, GroupBox, StandardButton } from "std-widgets.slint";
 import "../../assets/icons/MaterialSymbolsSubset.ttf";
 
 export struct Tile {
@@ -251,6 +251,14 @@ export component MainWindow inherits Window {
     callback open-photos-folder();
     callback set-photo-every(int);
 
+    // ---- Updating the screen
+    in property <string> bundled-firmware;   // "" = this build can't update the screen
+    in property <bool> update-available;
+    in property <bool> flashing;
+    in property <float> flash-progress;      // 0–1
+    in property <string> flash-text;         // what's happening / the last result
+    callback update-screen();
+
     // ---- Status
     in property <string> version;
     in property <string> port;
@@ -293,6 +301,21 @@ export component MainWindow inherits Window {
                 height: 34px;
                 background: #5a4a1a;
                 Text { x: 12px; text: "⚠ " + message; vertical-alignment: center; color: #ffe9a8; }
+            }
+            if update-available && !flashing: Rectangle {
+                height: 40px;
+                background: #1F4E8C;
+                HorizontalLayout { padding-left: 12px; padding-right: 8px; spacing: 8px;
+                    Text { text: "A screen update is available (" + firmware + " → " + bundled-firmware + ")."; vertical-alignment: center; color: white; }
+                    Rectangle {}
+                    Button { text: "Update screen"; clicked => { root.update-screen(); } } }
+            }
+            if flashing: Rectangle {
+                height: 40px;
+                background: #2a2a2a;
+                HorizontalLayout { padding-left: 12px; padding-right: 12px; spacing: 12px;
+                    Text { text: flash-text; vertical-alignment: center; }
+                    ProgressIndicator { progress: flash-progress; height: 8px; y: 16px; } }
             }
 
             // ---------------- Quick actions
@@ -554,7 +577,13 @@ export component MainWindow inherits Window {
                 Section { title: "Screen";
                     Row { title: "State"; Text { text: screen-connected ? "Connected" : "Not connected"; vertical-alignment: center; } }
                     if port != "": Row { title: "Port"; Text { text: port; vertical-alignment: center; } }
-                    if firmware != "": Row { title: "Firmware"; Text { text: firmware; vertical-alignment: center; } } }
+                    if firmware != "": Row { title: "Firmware"; Text { text: firmware; vertical-alignment: center; } }
+                    if bundled-firmware != "": Row { title: "Update";
+                        Button { text: update-available ? "Update screen to " + bundled-firmware : "Reinstall firmware " + bundled-firmware;
+                            enabled: !flashing; clicked => { root.update-screen(); } }
+                        Rectangle {} }
+                    if flash-text != "": Caption { text: flash-text; }
+                    if bundled-firmware != "": Caption { text: "Takes about a minute over USB. The screen restarts when it's done; your settings and buttons stay."; } }
                 if is-mac: Section { title: "Hotkeys";
                     Row { title: "Accessibility"; Text { text: accessibility ? "Allowed" : "Not allowed"; vertical-alignment: center; }
                         if !accessibility: Button { text: "Grant Accessibility…"; clicked => { root.grant-accessibility(); } }

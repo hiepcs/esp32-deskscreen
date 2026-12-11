@@ -30,6 +30,8 @@ pub enum Request {
     TouchLog(bool),
     /// Debug: one raw JSON line for the device.
     Raw(String),
+    /// Write the bundled firmware to the screen.
+    UpdateScreen,
 }
 
 pub fn encode(request: &Request) -> String {
@@ -40,6 +42,7 @@ pub fn encode(request: &Request) -> String {
         Request::TouchLog(on) => format!("touchlog {}", if *on { "on" } else { "off" }),
         Request::Swipe { x1, y1, x2, y2 } => format!("swipe {x1} {y1} {x2} {y2}"),
         Request::Raw(line) => format!("send {line}"),
+        Request::UpdateScreen => "update-screen".into(),
     }
 }
 
@@ -52,6 +55,7 @@ pub fn parse(text: &str) -> Option<Request> {
         return Some(Request::Snapshot(PathBuf::from(path)));
     }
     match text {
+        "update-screen" => return Some(Request::UpdateScreen),
         "touchlog on" => return Some(Request::TouchLog(true)),
         "touchlog off" => return Some(Request::TouchLog(false)),
         _ => {}

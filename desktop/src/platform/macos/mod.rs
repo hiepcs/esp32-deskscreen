@@ -22,8 +22,8 @@ pub use service::{
 };
 pub use system::{
     activate_app, bring_to_front, display_asleep, display_sleep, frontmost_app, hide_app,
-    lock_screen, notify, open, open_accessibility_settings, reveal, run_shortcut, set_dock_visible, uses_24_hour_clock,
-    shell, shell_output, shortcut_names, take_reopened, watch_reopen,
+    lock_screen, notify, open, open_accessibility_settings, reveal, run_shortcut, set_dock_visible,
+    shell, shell_output, shortcut_names, take_reopened, uses_24_hour_clock, watch_reopen,
 };
 
 pub const SHORTCUTS_SUPPORTED: bool = true;

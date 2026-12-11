@@ -93,7 +93,12 @@ impl Photos {
 
     /// The photo to prepare now, if one is due. `files` is the folder's
     /// current listing; it's shuffled once per round.
-    pub fn due(&mut self, now_ms: u64, every_secs: u32, files: impl FnOnce() -> Vec<PathBuf>) -> Option<PathBuf> {
+    pub fn due(
+        &mut self,
+        now_ms: u64,
+        every_secs: u32,
+        files: impl FnOnce() -> Vec<PathBuf>,
+    ) -> Option<PathBuf> {
         if !self.showing || self.preparing {
             return None;
         }
@@ -290,15 +295,27 @@ mod tests {
     #[test]
     fn prepares_a_square_photo_under_the_limit() {
         let image = image::RgbaImage::from_fn(1200, 800, |x, y| {
-            image::Rgba([(x * 7 % 256) as u8, (y * 13 % 256) as u8, ((x ^ y) % 256) as u8, 255])
+            image::Rgba([
+                (x * 7 % 256) as u8,
+                (y * 13 % 256) as u8,
+                ((x ^ y) % 256) as u8,
+                255,
+            ])
         });
         let jpeg = prepare_photo(&image).unwrap();
         assert!(jpeg.len() <= MAX_PHOTO_BYTES);
         assert!(jpeg.windows(2).any(|w| w == [0xFF, 0xC0]), "baseline");
         let decoded = image::load_from_memory(&jpeg).unwrap();
-        assert_eq!((decoded.width(), decoded.height()), (PHOTO_SIZE, PHOTO_SIZE));
+        assert_eq!(
+            (decoded.width(), decoded.height()),
+            (PHOTO_SIZE, PHOTO_SIZE)
+        );
         let messages = chunks(4, &jpeg);
-        assert!(messages.iter().all(|m| crate::protocol::encode_host(m).len() < crate::protocol::MAX_LINE_BYTES));
+        assert!(
+            messages
+                .iter()
+                .all(|m| crate::protocol::encode_host(m).len() < crate::protocol::MAX_LINE_BYTES)
+        );
     }
 
     #[test]

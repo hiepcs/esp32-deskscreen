@@ -535,7 +535,10 @@ mod tests {
         };
         assert!(settings.has_screensaver());
         assert_eq!(settings.idle_mode(), IdleMode::Photos);
-        assert_eq!((settings.bright, settings.saver_off, settings.night_from), (70, 0, 1320));
+        assert_eq!(
+            (settings.bright, settings.saver_off, settings.night_from),
+            (70, 0, 1320)
+        );
     }
 
     #[test]

@@ -195,7 +195,7 @@ pub fn notify(title: &str, body: &str) {
 
 /// The short time format in Settings → Time & language (`H` = 24-hour).
 pub fn uses_24_hour_clock() -> bool {
-    use windows::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_SZ};
+    use windows::Win32::System::Registry::{RRF_RT_REG_SZ, RegGetValueW};
     let mut buffer = [0u16; 64];
     let mut size = (buffer.len() * 2) as u32;
     // SAFETY: the buffer and its size in bytes are passed together.

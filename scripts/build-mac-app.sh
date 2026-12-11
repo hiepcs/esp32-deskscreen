@@ -7,6 +7,16 @@ cd "$(dirname "$0")/.."
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/Cargo.toml | head -1)
 APP=target/release/Deskscreen.app
 
+# The app carries the screen's firmware (for "Update screen"); build it first
+# unless DESKSCREEN_FIRMWARE_DIR points at a ready one.
+if [ -z "${DESKSCREEN_FIRMWARE_DIR:-}" ]; then
+  if command -v pio >/dev/null; then
+    (cd firmware && pio run -e deskscreen -s)
+  else
+    echo "note: PlatformIO not found; building without the screen's firmware" >&2
+  fi
+fi
+
 if [ "${1:-}" = "--universal" ]; then
   cargo build --release -p deskscreen --target aarch64-apple-darwin
   cargo build --release -p deskscreen --target x86_64-apple-darwin
