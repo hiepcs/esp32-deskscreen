@@ -24,7 +24,9 @@ pages can add messages without breaking older peers.
 | `qa.home` | — | Show the top grid (Back held, or the page left from inside a folder). |
 | `qa.icon_ack` | `index`, `id`, `ok` | One `qa.icon` was processed (`ok: true` also for a stale id). |
 | `focus.event` | `event`, `round`, `next_min` | Timer change: `focus_start`, `focus_end` (completed), `break_start`, `break_end`, `stopped` (stopped, or focus skipped), `paused` / `resumed` (focus sessions only). `round` = completed focus sessions this cycle; `next_min` = length of the phase that follows. |
-| `settings` | `flip`, `nav_tabs`, `nav_dots`, `nav_hold`, `off_idle`, `off_sleep`, `off_offline` | The device's stored settings. Sent right after every `ready` and after every change. |
+| `settings` | `flip`, `nav_tabs`, `nav_dots`, `nav_hold`, `off_sleep`, `off_offline`, `lock`, `night` (bools); `bright`, `night_bright` (%); `night_from`, `night_to` (minutes after midnight); `idle` (`clock` \| `photos` \| `off`); `saver_off` (minutes, 0 = never) | The device's stored settings. Sent right after every `ready` and after every change. Firmware before 0.3 sends `off_idle` instead of `idle` and none of the newer keys. |
+| `saver` | `on`, `mode` | The screensaver appeared (`on: true`) or went away; `mode` is the `idle` setting. While it shows in `photos` mode the host sends `saver.photo`. |
+| `saver.photo_ack` | `id`, `ofs`, `ok` | One `saver.photo` chunk was processed (like `np.art_ack`). |
 | `app.open` | — | "Open config on Mac" was tapped on the Settings page. |
 
 ## Host → device
@@ -32,7 +34,10 @@ pages can add messages without breaking older peers.
 | `t` | Fields | Meaning |
 | --- | --- | --- |
 | `ping` | — | Heartbeat, sent every 2 s. The device shows the offline badge after 6 s without any host line. |
-| `display` | `asleep` (bool) | Whether the Mac's main display is asleep. |
+| `display` | `asleep` (bool) | Whether the computer's main display is asleep. |
+| `lock` | `locked` (bool) | Whether the computer is locked. With the `lock` setting on, the device covers its controls until it's unlocked (and the host ignores presses meanwhile). |
+| `time` | `sec`, `h24`, `date` | The computer's local time: seconds after midnight, 24-hour clock or not, and the date to show. Sent after `ready` and every minute. |
+| `saver.photo` | `id`, `len`, `ofs`, `d` | One chunk of a 480×480 baseline JPEG (≤ 96 KB) for the photo screensaver, flow-controlled like `np.art`. |
 | `np.track` | see below | Current Now Playing state. Sent on change and with every `ready`. |
 | `np.vol` | `level` (0–100 or `null`), `muted` (bool) | System output volume. `null` when the output device has no software volume. |
 | `np.art` | `id`, `len`, `ofs`, `d` | One chunk of baseline JPEG album art (≤ 96 KB total). `d` is base64 of at most 3072 raw bytes. Chunks are sent in order; the image is complete when `ofs + decoded(d).len == len`. |
@@ -63,7 +68,7 @@ pages can add messages without breaking older peers.
 
 ## Bulk data flow control (album art, app icons)
 
-Only one `np.art` chunk or `qa.icon` is in flight at a time: the host sends the
+Only one `np.art` chunk, `qa.icon` or `saver.photo` chunk is in flight at a time: the host sends the
 next after the matching `np.art_ack` / `qa.icon_ack`. Icons queue behind art. The device acks after its next LVGL render
 pass, so a chunk never arrives while a large redraw is running. On `ok: false`
 or no ack within 1.5 s the host restarts the image from offset 0, up to 3

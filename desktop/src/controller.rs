@@ -109,6 +109,8 @@ pub enum Input {
         key: u64,
         text: String,
     },
+    /// The computer was locked or unlocked.
+    ComputerLocked(bool),
     /// Monotonic time, about once a second (drives live values).
     Tick {
         mono_ms: u64,
@@ -160,6 +162,7 @@ pub struct Controller {
     /// A focus session is running as far as the start/end Shortcuts know.
     in_focus: bool,
     settings: Option<DeviceSettings>,
+    computer_locked: bool,
     today: String,
     sessions_today: u32,
     icons: HashMap<u32, Vec<u8>>,
@@ -184,6 +187,7 @@ impl Controller {
             playing: None,
             in_focus: false,
             settings: None,
+            computer_locked: false,
             today,
             sessions_today,
             icons: HashMap::new(),
@@ -203,6 +207,12 @@ impl Controller {
 
     pub fn settings(&self) -> Option<DeviceSettings> {
         self.settings
+    }
+
+    /// Controls on the screen do nothing while the computer is locked (unless
+    /// that's switched off on the screen).
+    pub fn controls_locked(&self) -> bool {
+        self.computer_locked && self.settings.is_none_or(|s| s.lock)
     }
 
     pub fn sessions_today(&self) -> u32 {
@@ -259,7 +269,9 @@ impl Controller {
             }
             Input::Focus { event, next_min } => self.focus(event, next_min, &mut out),
             Input::DeviceSettings(settings) => self.settings = Some(settings),
+            Input::AppOpen if self.controls_locked() => {}
             Input::AppOpen => out.effects.push(Effect::OpenConfigApp),
+            Input::ComputerLocked(locked) => self.computer_locked = locked,
             Input::ConfigChanged(config) => {
                 let layout_changed = config.actions != self.config.actions;
                 let focus_changed = config.focus != self.config.focus;
@@ -515,6 +527,15 @@ impl Controller {
     }
 
     fn press(&mut self, index: u8, layout: u32, out: &mut Output) {
+        // Older firmware doesn't lock its buttons itself: refuse here.
+        if self.controls_locked() {
+            out.messages.push(HostMessage::QaResult {
+                layout: self.layout,
+                index,
+                ok: false,
+            });
+            return;
+        }
         if layout != 0 && layout != self.layout {
             self.push_layout(out); // pressed on a grid that has since changed
             return;
@@ -815,6 +836,35 @@ mod tests {
             .messages
             .is_empty()
         );
+    }
+
+    #[test]
+    fn presses_do_nothing_while_the_computer_is_locked() {
+        let mut c = connected(Config::default());
+        let layout = c.layout;
+        c.handle(Input::ComputerLocked(true));
+        assert!(c.controls_locked());
+        let out = press(&mut c, 6);
+        assert!(out.effects.is_empty(), "{:?}", out.effects);
+        assert_eq!(
+            out.messages,
+            vec![HostMessage::QaResult {
+                layout,
+                index: 6,
+                ok: false
+            }]
+        );
+        assert!(c.handle(Input::AppOpen).effects.is_empty());
+        // Unless the screen's "Lock with the computer" is off.
+        c.handle(Input::DeviceSettings(DeviceSettings {
+            lock: false,
+            ..DeviceSettings::default()
+        }));
+        assert!(!c.controls_locked());
+        assert!(!press(&mut c, 6).effects.is_empty());
+        c.handle(Input::DeviceSettings(DeviceSettings::default()));
+        c.handle(Input::ComputerLocked(false));
+        assert!(!press(&mut c, 6).effects.is_empty());
     }
 
     #[test]

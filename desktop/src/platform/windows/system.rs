@@ -91,7 +91,7 @@ pub fn shell_output(command: &str, timeout: Duration) -> Option<String> {
 }
 
 /// The computer is locked (its input desktop isn't ours).
-fn session_locked() -> bool {
+pub fn session_locked() -> bool {
     // SAFETY: the desktop handle is closed below.
     unsafe {
         match OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_SWITCHDESKTOP) {
@@ -119,9 +119,10 @@ fn screensaver_running() -> bool {
     running.as_bool()
 }
 
-/// Locked or showing the screen saver: the screen turns off with it.
+/// Showing the screen saver: the screen turns off with it. (Locking is
+/// reported separately and locks the screen's controls.)
 pub fn display_asleep() -> bool {
-    session_locked() || screensaver_running()
+    screensaver_running()
 }
 
 pub fn display_sleep() -> bool {

@@ -140,6 +140,10 @@ publishes them with `install.sh` / `install.ps1` as a Release. Every push to
   for an hour (or as set), then dark. Photos come from a folder chosen in the
   app (`screensaver/` next to the config by default), one every minute.
   A tap brings back the page; that tap doesn't press anything.
+- **Locked:** while the computer is locked, the screen covers its controls
+  ("Computer locked") and the computer ignores presses, so nobody can use the
+  buttons at an empty desk. The screensaver and alerts still show. Switch it
+  off with Settings → *Lock with the computer*.
 - **Brightness:** 10–100 % (Settings or the app), and a night level between
   two times (22:00–07:00 at 20 % by default, by the computer's clock).
 - **Offline:** no message from the computer for 6 s → "offline" badge, buttons greyed out.
@@ -183,3 +187,11 @@ Read `docs/hardware.md` before touching display or serial settings.
 
 Fonts: Be Vietnam Pro (SIL OFL 1.1, `firmware/fonts/src/OFL.txt`), regenerate
 with `firmware/fonts/generate.sh`.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Bundled third-party pieces keep their own
+licenses: Be Vietnam Pro (SIL OFL 1.1, `firmware/fonts/src/OFL.txt`) and
+Material Symbols (Apache 2.0, `assets/icons/LICENSE`). Dependencies (LVGL,
+Arduino_GFX, Slint, …) are under their own licenses; Slint is used under its
+royalty-free license for desktop apps.

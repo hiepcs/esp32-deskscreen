@@ -26,7 +26,7 @@ LV_FONT_DECLARE(font_clock_128);
 
 namespace {
 
-constexpr const char* kFirmwareVersion = "0.3.0";
+constexpr const char* kFirmwareVersion = "0.3.1";
 constexpr uint32_t kBaud = 1000000;
 constexpr size_t kMaxLineBytes = 6144;
 constexpr size_t kSerialRxBuffer = 32768;
@@ -139,12 +139,14 @@ struct Settings {
   bool nav_tabs = true;
   bool nav_dots = true;
   bool nav_hold = true;
+  // The screen's controls lock while the computer is locked.
+  bool lock = true;
   desk::BacklightRules backlight;
   desk::BrightnessRules brightness;
 } settings;
 
 enum class SettingId {
-  flip, brightness, night, idle, nav_tabs, nav_dots, nav_hold, off_sleep, off_offline
+  flip, brightness, night, lock, idle, nav_tabs, nav_dots, nav_hold, off_sleep, off_offline
 };
 // toggle: on/off switch; stepper: – value +; choice: tap to cycle.
 enum class SettingKind { toggle, stepper, choice };
@@ -159,11 +161,13 @@ struct SettingDef {
 };
 
 // Add settings here; each becomes a row on the Settings page.
-constexpr std::array<SettingDef, 9> kSettings{{
+constexpr std::array<SettingDef, 10> kSettings{{
     {SettingId::flip, SettingKind::toggle, "flip", "Display", "Flip screen",
      "Turn the picture upside down"},
     {SettingId::brightness, SettingKind::stepper, "bright", "Display", "Brightness", ""},
     {SettingId::night, SettingKind::toggle, "night", "Display", "Dim at night", ""},
+    {SettingId::lock, SettingKind::toggle, "lock", "Display", "Lock with the computer",
+     "Buttons wait until it's unlocked"},
     {SettingId::idle, SettingKind::choice, "idle", "When idle", "Screensaver",
      "After 10 minutes with nothing playing"},
     {SettingId::nav_tabs, SettingKind::toggle, "nav_tabs", "Changing pages", "Tab bar",
@@ -183,6 +187,7 @@ bool* toggle_value(SettingId id) {
   switch (id) {
     case SettingId::flip: return &settings.flip;
     case SettingId::night: return &settings.brightness.dim_at_night;
+    case SettingId::lock: return &settings.lock;
     case SettingId::nav_tabs: return &settings.nav_tabs;
     case SettingId::nav_dots: return &settings.nav_dots;
     case SettingId::nav_hold: return &settings.nav_hold;
@@ -1496,8 +1501,11 @@ void set_idle_mode(desk::IdleMode mode) {
   saver_mode_changed();
 }
 
+void apply_lock();
+
 void settings_changed() {
   apply_settings();
+  apply_lock();
   send_settings();
 }
 
@@ -1670,6 +1678,46 @@ void build_settings_page(lv_obj_t* tile) {
   lv_obj_set_style_pad_top(settings_status, 8, 0);
   lv_obj_set_style_pad_left(settings_status, 4, 0);
   refresh_settings_status(false);
+}
+
+// ---- Locked ----------------------------------------------------------------
+// While the computer is locked the controls are covered, so nobody can use
+// the buttons on an unattended desk. The screensaver and alerts still show.
+bool computer_locked = false;
+lv_obj_t* lock_view = nullptr;
+void close_picker();
+
+bool controls_locked() { return computer_locked && settings.lock; }
+
+void apply_lock() {
+  if (lock_view == nullptr) return;
+  if (controls_locked()) {
+    close_picker();
+    lv_obj_clear_flag(lock_view, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    lv_obj_add_flag(lock_view, LV_OBJ_FLAG_HIDDEN);
+  }
+}
+
+void build_lock_view() {
+  lock_view = make_plain(lv_layer_top());
+  lv_obj_set_size(lock_view, kWidth, kHeight);
+  lv_obj_set_style_bg_color(lock_view, lv_color_hex(kBg), 0);
+  lv_obj_set_style_bg_opa(lock_view, LV_OPA_90, 0);
+  lv_obj_add_flag(lock_view, LV_OBJ_FLAG_CLICKABLE);  // swallows taps
+  lv_obj_add_flag(lock_view, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_t* icon = make_label(lock_view, &font_icons_44, kMuted, "\xEE\xA2\x99");  // lock
+  lv_obj_align(icon, LV_ALIGN_CENTER, 0, -56);
+  lv_obj_t* title = make_label(lock_view, &font_title_28, kInk, "Computer locked");
+  lv_obj_align(title, LV_ALIGN_CENTER, 0, 6);
+  lv_obj_t* detail = make_label(lock_view, &font_small_14, kMuted, "Unlock it to use the buttons");
+  lv_obj_align(detail, LV_ALIGN_CENTER, 0, 44);
+}
+
+// lock: the computer was locked or unlocked.
+void apply_computer_lock(JsonObjectConst message) {
+  computer_locked = message["locked"] | false;
+  apply_lock();
 }
 
 // ---- Screensaver -----------------------------------------------------------
@@ -2038,6 +2086,11 @@ bool on_back_button(desk::Point point) {
 }
 
 void handle_navigation() {
+  if (controls_locked()) {
+    pending_picker = false;
+    pending_page_step = 0;
+    return;
+  }
   if (pending_picker) {
     pending_picker = false;
     // Holding Back jumps to the top grid instead of opening the page picker.
@@ -2113,6 +2166,11 @@ void apply_connection(bool connected) {
   }
   refresh_settings_status(connected);
   if (connected) send_saver_state();
+  // Without the computer its lock state is unknown (and the buttons are off anyway).
+  if (!connected) {
+    computer_locked = false;
+    apply_lock();
+  }
 }
 
 // ---- Debug -----------------------------------------------------------------
@@ -2169,6 +2227,8 @@ void handle_line(std::string& line) {
     render_focus();
   } else if (strcmp(type, "focus.cmd") == 0) {
     apply_focus_command(message);
+  } else if (strcmp(type, "lock") == 0) {
+    apply_computer_lock(message);
   } else if (strcmp(type, "time") == 0) {
     apply_time(message);
   } else if (strcmp(type, "saver.photo") == 0) {
@@ -2305,6 +2365,7 @@ void setup() {
   lv_indev_drv_register(&input_driver);
 
   build_shell();
+  build_lock_view();
   build_saver();
   build_alert();
   apply_settings();

@@ -256,6 +256,29 @@ pub fn reveal(path: &std::path::Path) {
     let _ = quiet(Command::new("/usr/bin/open").arg("-R").arg(path)).status();
 }
 
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGSessionCopyCurrentDictionary() -> core_foundation::dictionary::CFDictionaryRef;
+}
+
+/// The login session's screen is locked (lock screen or screen saver with password).
+pub fn session_locked() -> bool {
+    use core_foundation::base::TCFType;
+    use core_foundation::boolean::CFBoolean;
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::string::CFString;
+    // SAFETY: a Copy function: we own the dictionary (wrapped, released on drop).
+    let raw = unsafe { CGSessionCopyCurrentDictionary() };
+    if raw.is_null() {
+        return false;
+    }
+    let dict: CFDictionary<CFString, core_foundation::base::CFType> =
+        unsafe { CFDictionary::wrap_under_create_rule(raw) };
+    dict.find(CFString::from_static_string("CGSSessionScreenIsLocked"))
+        .and_then(|value| value.downcast::<CFBoolean>())
+        .is_some_and(bool::from)
+}
+
 /// Brings Deskscreen's window in front of other apps (call on the main thread).
 /// macOS 14+ may refuse to activate an app the user didn't click, so the
 /// windows are also ordered front on their own.
@@ -340,6 +363,11 @@ pub fn take_reopened() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn this_session_is_not_locked_while_tests_run() {
+        assert!(!super::session_locked());
+    }
+
     #[test]
     fn reads_the_clock_format() {
         // Whatever this Mac uses, the setting must be readable (not silently "24 h").

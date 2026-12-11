@@ -917,6 +917,7 @@ fn refresh_status(window: &MainWindow) {
         window.set_has_screensaver(status.settings.is_none_or(|s| s.has_screensaver()));
         window.set_bright(i32::from(s.bright));
         window.set_night(s.night);
+        window.set_lock_with_computer(s.lock);
         window.set_night_bright(i32::from(s.night_bright));
         window.set_night_from(i32::from(s.night_from / 30));
         window.set_night_to(i32::from(s.night_to / 30));
@@ -1445,6 +1446,8 @@ fn wire(window: &MainWindow) {
             "off_idle" => patch.off_idle = Some(value),
             "off_sleep" => patch.off_sleep = Some(value),
             "off_offline" => patch.off_offline = Some(value),
+            "night" => patch.night = Some(value),
+            "lock" => patch.lock = Some(value),
             _ => return,
         }
         with_state(|state| state.engine.set_settings(patch));

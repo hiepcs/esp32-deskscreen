@@ -37,6 +37,8 @@ pub enum Input {
     NowPlaying(Option<Box<Snapshot>>),
     Volume(VolumeReading),
     DisplayAsleep(bool),
+    /// The computer's session is locked.
+    Locked(bool),
     DeviceReady,
     Tick,
 }
@@ -50,6 +52,7 @@ pub struct Session<E> {
     next_art_id: u32,
     volume: Option<VolumeReading>,
     display_asleep: Option<bool>,
+    locked: Option<bool>,
     sent_state: Option<PlaybackState>,
     last_track_sent_at: u64,
     last_sent_at: Option<u64>,
@@ -66,6 +69,7 @@ impl<E: Environment> Session<E> {
             next_art_id: 1,
             volume: None,
             display_asleep: None,
+            locked: None,
             sent_state: None,
             last_track_sent_at: 0,
             last_sent_at: None,
@@ -87,6 +91,12 @@ impl<E: Environment> Session<E> {
                 if self.display_asleep != Some(asleep) {
                     self.display_asleep = Some(asleep);
                     out.push(HostMessage::Display { asleep });
+                }
+            }
+            Input::Locked(locked) => {
+                if self.locked != Some(locked) {
+                    self.locked = Some(locked);
+                    out.push(HostMessage::Lock { locked });
                 }
             }
             Input::DeviceReady => self.full_state(clock, &mut out),
@@ -201,6 +211,9 @@ impl<E: Environment> Session<E> {
         if let Some(asleep) = self.display_asleep {
             out.push(HostMessage::Display { asleep });
         }
+        if let Some(locked) = self.locked {
+            out.push(HostMessage::Lock { locked });
+        }
         if let Some(reading) = self.volume {
             out.push(volume_message(reading));
         }
@@ -304,6 +317,18 @@ mod tests {
 
     fn session() -> Session<FakeEnv> {
         Session::new(FakeEnv)
+    }
+
+    #[test]
+    fn lock_state_is_sent_on_change_and_after_ready() {
+        let mut s = session();
+        assert_eq!(
+            s.handle(Input::Locked(true), T0)[0],
+            HostMessage::Lock { locked: true }
+        );
+        assert!(s.handle(Input::Locked(true), T0).is_empty());
+        let out = s.handle(Input::DeviceReady, T0);
+        assert!(out.contains(&HostMessage::Lock { locked: true }));
     }
 
     #[test]

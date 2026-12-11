@@ -1,7 +1,7 @@
 // Deskscreen's configuration window (Mac and Windows). All state lives in
 // Rust (src/gui.rs); this file only lays it out and forwards edits.
 
-import { Button, LineEdit, ComboBox, Switch, SpinBox, Slider, ProgressIndicator, ScrollView, CheckBox, VerticalBox, HorizontalBox, GroupBox, StandardButton } from "std-widgets.slint";
+import { AboutSlint, Button, LineEdit, ComboBox, Switch, SpinBox, Slider, ProgressIndicator, ScrollView, CheckBox, VerticalBox, HorizontalBox, GroupBox, StandardButton } from "std-widgets.slint";
 import "../../assets/icons/MaterialSymbolsSubset.ttf";
 
 export struct Tile {
@@ -235,6 +235,7 @@ export component MainWindow inherits Window {
     in property <bool> has-screensaver;
     in property <int> bright: 100;
     in property <bool> night: true;
+    in property <bool> lock-with-computer: true;
     in property <int> night-bright: 20;
     in property <int> night-from: 44;   // index into half-hours
     in property <int> night-to: 14;
@@ -544,7 +545,9 @@ export component MainWindow inherits Window {
                         Slider { enabled: screen-connected; minimum: 5; maximum: 100; step: 5; value: night-bright;
                             released(v) => { root.set-setting-int("night_bright", round(v)); } }
                         Text { text: night-bright + "%"; vertical-alignment: center; width: 44px; } }
-                    if has-screensaver: Caption { text: "Night uses this computer's clock; the screensaver is dimmer still at night."; } }
+                    if has-screensaver: Caption { text: "Night uses this computer's clock; the screensaver is dimmer still at night."; }
+                    Row { title: "Lock with the computer"; Switch { enabled: screen-connected; checked: lock-with-computer; toggled => { root.set-setting("lock", self.checked); } } Rectangle {} }
+                    Caption { text: "While the computer is locked, the screen's buttons and controls do nothing."; } }
                 if has-screensaver: Section { title: "Screensaver";
                     Row { title: "When idle";
                         ComboBox { enabled: screen-connected; model: ["Clock", "Photos", "Off (screen dark)"]; current-index: idle-index;
@@ -602,6 +605,9 @@ export component MainWindow inherits Window {
                 Section { title: "Configuration";
                     Row { title: "File"; Text { text: config-path; vertical-alignment: center; wrap: word-wrap; } }
                     if config-error != "": Text { text: "⚠ The file has an error, so defaults are in use: " + config-error; color: #E5A04D; wrap: word-wrap; } }
+                Section { title: "About";
+                    Caption { text: "Deskscreen " + version + " · MIT License · github.com/hiepcs/esp32-deskscreen"; }
+                    HorizontalLayout { AboutSlint { max-height: 160px; } Rectangle {} } }
                 Rectangle {}
             } }
         }

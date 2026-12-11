@@ -49,6 +49,9 @@ pub enum HostMessage {
     Ping,
     #[serde(rename = "display")]
     Display { asleep: bool },
+    /// Whether the computer is locked (the screen locks its controls too).
+    #[serde(rename = "lock")]
+    Lock { locked: bool },
     #[serde(rename = "np.track")]
     Track(Track),
     #[serde(rename = "np.vol")]
@@ -235,6 +238,9 @@ pub struct DeviceSettings {
     pub night_from: u16,
     #[serde(default = "seven_am")]
     pub night_to: u16,
+    /// Lock the screen's controls while the computer is locked (0.3.1+).
+    #[serde(default = "yes")]
+    pub lock: bool,
 }
 
 impl DeviceSettings {
@@ -269,6 +275,7 @@ impl Default for DeviceSettings {
             night_bright: 20,
             night_from: ten_pm(),
             night_to: seven_am(),
+            lock: true,
         }
     }
 }
@@ -303,6 +310,8 @@ pub struct SettingsPatch {
     pub night_from: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub night_to: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

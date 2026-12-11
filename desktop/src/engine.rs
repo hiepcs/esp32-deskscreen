@@ -189,6 +189,7 @@ fn spawn_system_poller(events: Sender<Event>) {
             {
                 return;
             }
+            let _ = events.send(Event::Input(Input::Locked(os::session_locked())));
             let (reading, input_level) = os::volume().unwrap_or((
                 VolumeReading {
                     level: None,
@@ -536,7 +537,12 @@ fn event_loop(
         let mut outgoing = Vec::new();
         let mut control_input: Option<controller::Input> = None;
         match event {
-            Some(Event::Input(input)) => outgoing = session.handle(input, clock()),
+            Some(Event::Input(input)) => {
+                if let Input::Locked(locked) = input {
+                    control_input = Some(controller::Input::ComputerLocked(locked));
+                }
+                outgoing = session.handle(input, clock());
+            }
             Some(Event::Control(input)) => control_input = Some(input),
             Some(Event::Device { generation, event }) if Some(generation) == current => match event
             {
@@ -553,7 +559,11 @@ fn event_loop(
                     control_input = Some(controller::Input::DeviceReady);
                 }
                 DeviceEvent::Message(DeviceMessage::Command { action }) => {
-                    let _ = commands.send(action);
+                    if controller.controls_locked() {
+                        log!("{action:?} ignored: the computer is locked");
+                    } else {
+                        let _ = commands.send(action);
+                    }
                 }
                 DeviceEvent::Message(DeviceMessage::Log { msg }) => log!("device: {msg}"),
                 DeviceEvent::Message(DeviceMessage::ArtAck { id, ofs, ok }) => {
