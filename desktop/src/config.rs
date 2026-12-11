@@ -55,6 +55,37 @@ pub struct Config {
     pub focus: Focus,
     #[serde(default, skip_serializing_if = "Screensaver::is_default")]
     pub screensaver: Screensaver,
+    #[serde(default, skip_serializing_if = "Updates::is_default")]
+    pub updates: Updates,
+}
+
+/// New versions of Deskscreen from GitHub Releases.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Updates {
+    /// Look for new versions (at launch and every 6 hours) and download them.
+    pub check: bool,
+    /// Install them (and update the screen) on their own while the computer
+    /// is locked or idle, instead of asking.
+    pub auto_install: bool,
+    /// A version not to offer ("" = none).
+    pub skip: String,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self {
+            check: true,
+            auto_install: false,
+            skip: String::new(),
+        }
+    }
+}
+
+impl Updates {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// The screensaver's photos (the screen's own settings choose Clock / Photos).
@@ -405,6 +436,7 @@ impl Default for Config {
             ],
             focus: Focus::default(),
             screensaver: Screensaver::default(),
+            updates: Updates::default(),
         }
     }
 }

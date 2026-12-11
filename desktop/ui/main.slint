@@ -259,8 +259,16 @@ export component MainWindow inherits Window {
     in property <float> flash-progress;      // 0–1
     in property <string> flash-text;         // what's happening / the last result
     callback update-screen();
-    in property <string> app-update;          // a newer Deskscreen's version, or ""
-    callback open-app-update();
+    // ---- Updating Deskscreen
+    in property <bool> update-check: true;
+    in property <bool> update-auto;
+    in property <string> update-ready;        // downloaded version waiting for a restart, or ""
+    in property <string> update-text;         // what the updater is doing / found
+    callback set-update-setting(string, bool);
+    callback check-updates();
+    callback install-update();
+    callback skip-update();
+    callback later-update();
 
     // ---- Status
     in property <string> version;
@@ -305,13 +313,15 @@ export component MainWindow inherits Window {
                 background: #5a4a1a;
                 Text { x: 12px; text: "⚠ " + message; vertical-alignment: center; color: #ffe9a8; }
             }
-            if app-update != "": Rectangle {
+            if update-ready != "": Rectangle {
                 height: 40px;
                 background: #2A6B34;
                 HorizontalLayout { padding-left: 12px; padding-right: 8px; spacing: 8px;
-                    Text { text: "Deskscreen " + app-update + " is available."; vertical-alignment: center; color: white; }
+                    Text { text: "Deskscreen " + update-ready + " is ready to install."; vertical-alignment: center; color: white; }
                     Rectangle {}
-                    Button { text: "Download"; clicked => { root.open-app-update(); } } }
+                    Button { text: "Restart now"; clicked => { root.install-update(); } }
+                    Button { text: "Later"; clicked => { root.later-update(); } }
+                    Button { text: "Skip this version"; clicked => { root.skip-update(); } } }
             }
             if update-available && !flashing: Rectangle {
                 height: 40px;
@@ -587,6 +597,15 @@ export component MainWindow inherits Window {
                     Row { title: "Start at login"; Switch { checked: start-at-login; toggled => { root.set-start-at-login(self.checked); } } Rectangle {} }
                     Caption { text: "Deskscreen keeps running in the " + (is-mac ? "menu bar" : "system tray") + " when you close this window; quit it from there."; }
                     HorizontalLayout { spacing: 8px; Button { text: "Open log"; clicked => { root.open-log(); } } Button { text: "Show config file"; clicked => { root.show-config(); } } Rectangle {} } }
+                Section { title: "Updates";
+                    Row { title: "Check for updates"; Switch { checked: update-check; toggled => { root.set-update-setting("check", self.checked); } } Rectangle {} }
+                    Row { title: "Install automatically"; Switch { checked: update-auto; toggled => { root.set-update-setting("auto", self.checked); } } Rectangle {} }
+                    Caption { text: "New versions download in the background. Installing restarts Deskscreen; automatically, that happens while the computer is locked or idle, and the screen is updated too while it shows the screensaver."; }
+                    HorizontalLayout { spacing: 8px;
+                        Button { text: "Check now"; clicked => { root.check-updates(); } }
+                        if update-ready != "": Button { text: "Restart to install " + update-ready; clicked => { root.install-update(); } }
+                        Text { text: update-text; vertical-alignment: center; color: #999; }
+                        Rectangle {} } }
                 Section { title: "Screen";
                     Row { title: "State"; Text { text: screen-connected ? "Connected" : "Not connected"; vertical-alignment: center; } }
                     if port != "": Row { title: "Port"; Text { text: port; vertical-alignment: center; } }

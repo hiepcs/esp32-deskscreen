@@ -440,7 +440,9 @@ fn rand_u32() -> u32 {
 
 struct State {
     engine: Engine,
-    app_update: crate::update::Shared,
+    updater: crate::update::Updater,
+    /// "Later" on the update banner (until the next start).
+    update_later: bool,
     config: Config,
     /// The last config the engine accepted.
     saved: Option<Config>,
@@ -894,16 +896,38 @@ fn refresh_status(window: &MainWindow) {
                 (false, 0.0, format!("Screen update failed: {e}"))
             }
         };
-        window.set_app_update(
-            state
-                .app_update
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .as_ref()
-                .map(|a| a.version.clone())
-                .unwrap_or_default()
-                .into(),
+        let updates = &status.config.updates;
+        window.set_update_check(updates.check);
+        window.set_update_auto(updates.auto_install);
+        use crate::update::State as U;
+        let update = state.updater.state();
+        let (ready, update_text) = match &update {
+            U::Idle => (String::new(), String::new()),
+            U::Checking => (String::new(), "Checking…".into()),
+            U::UpToDate => (
+                String::new(),
+                format!("Deskscreen {} is up to date.", crate::update::CURRENT),
+            ),
+            U::Downloading { version, progress } => (
+                String::new(),
+                format!("Downloading {version}… {}%", (progress * 100.0).round()),
+            ),
+            U::Ready { version } => (
+                version.clone(),
+                format!("{version} is downloaded and checked."),
+            ),
+            U::Installing { version } => (String::new(), format!("Installing {version}…")),
+            U::Failed(error) => (String::new(), error.clone()),
+        };
+        window.set_update_ready(
+            if state.update_later && !ready.is_empty() {
+                String::new()
+            } else {
+                ready
+            }
+            .into(),
         );
+        window.set_update_text(update_text.into());
         window.set_flashing(flashing);
         window.set_flash_progress(progress);
         window.set_flash_text(text.into());
@@ -1524,17 +1548,43 @@ fn wire(window: &MainWindow) {
         refresh_status(&window);
     });
 
-    window.on_open_app_update(|| {
-        let url = with_state(|state| {
-            state
-                .app_update
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone()
+    let w = window.as_weak();
+    window.on_set_update_setting(move |key, value| {
+        let Some(window) = w.upgrade() else { return };
+        with_state(|state| {
+            match key.as_str() {
+                "check" => state.config.updates.check = value,
+                "auto" => state.config.updates.auto_install = value,
+                _ => return,
+            }
+            state.apply();
         });
-        if let Some(available) = url {
-            os::open(&available.url);
+        refresh_status(&window);
+    });
+    window.on_check_updates(|| with_state(|state| state.updater.check_now()));
+    window.on_install_update(|| {
+        // Show the window again once the new version is up.
+        let _ = std::fs::write(crate::update::show_window_marker(), "");
+        with_state(|state| state.updater.install_now());
+    });
+    let w = window.as_weak();
+    window.on_later_update(move || {
+        with_state(|state| state.update_later = true);
+        if let Some(window) = w.upgrade() {
+            refresh_status(&window);
         }
+    });
+    let w = window.as_weak();
+    window.on_skip_update(move || {
+        let Some(window) = w.upgrade() else { return };
+        with_state(|state| {
+            if let crate::update::State::Ready { version } = state.updater.state() {
+                state.config.updates.skip = version;
+                state.apply();
+            }
+            state.update_later = true;
+        });
+        refresh_status(&window);
     });
 
     let w = window.as_weak();
@@ -1796,9 +1846,14 @@ fn build_window(engine: Engine) -> Result<MainWindow, String> {
     )));
 
     let status = engine.status();
+    let updater = {
+        let engine = engine.clone();
+        crate::update::start(move || engine.status().config.updates)
+    };
     let state = State {
         engine,
-        app_update: crate::update::start(),
+        updater,
+        update_later: false,
         config: status.config.clone(),
         saved: None,
         path: Vec::new(),
@@ -1871,6 +1926,8 @@ pub fn run(engine: Engine, show_now: bool) -> Result<(), String> {
     let window = build_window(engine)?;
 
     first_run_start_at_login();
+    // "Restart now" on an update: show the window again in the new version.
+    let show_now = show_now || std::fs::remove_file(crate::update::show_window_marker()).is_ok();
 
     // Closing the window keeps Deskscreen running in the tray.
     window.window().on_close_requested(|| {

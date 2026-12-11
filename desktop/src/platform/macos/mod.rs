@@ -9,6 +9,7 @@ mod input;
 mod media;
 mod service;
 mod system;
+mod updates;
 
 use std::path::PathBuf;
 
@@ -26,6 +27,7 @@ pub use system::{
     set_dock_visible, shell, shell_output, shortcut_names, take_reopened, uses_24_hour_clock,
     watch_reopen,
 };
+pub use updates::{idle_seconds, install_update};
 
 pub const SHORTCUTS_SUPPORTED: bool = true;
 

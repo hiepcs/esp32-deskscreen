@@ -45,7 +45,8 @@ Name: "{autoprograms}\Deskscreen"; Filename: "{app}\Deskscreen.exe"; AppUserMode
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Deskscreen"; ValueData: """{app}\Deskscreen.exe"" --background"; Flags: uninsdeletevalue; Tasks: startup
 
 [Run]
-Filename: "{app}\Deskscreen.exe"; Description: "Open Deskscreen"; Flags: nowait postinstall
+; Updates from the app pass /launch=--background (start in the tray only).
+Filename: "{app}\Deskscreen.exe"; Parameters: "{param:launch|}"; Description: "Open Deskscreen"; Flags: nowait postinstall
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM Deskscreen.exe"; Flags: runhidden; RunOnceId: "StopDeskscreen"

@@ -508,6 +508,10 @@ fn event_loop(
     let mut h24 = os::uses_24_hour_clock();
     let flash_progress: flash::Shared = Arc::new(Mutex::new(None));
     let mut flashing = false;
+    // For automatic screen updates: when nobody is using the screen.
+    let mut saver_on = false;
+    let mut computer_locked = false;
+    let mut auto_flash_tried: Option<String> = None;
     let mut h24_checked = Instant::now();
 
     loop {
@@ -539,6 +543,7 @@ fn event_loop(
         match event {
             Some(Event::Input(input)) => {
                 if let Input::Locked(locked) = input {
+                    computer_locked = locked;
                     control_input = Some(controller::Input::ComputerLocked(locked));
                 }
                 outgoing = session.handle(input, clock());
@@ -548,6 +553,7 @@ fn event_loop(
             {
                 DeviceEvent::Message(DeviceMessage::Ready { fw }) => {
                     log!("device ready (firmware {fw})");
+                    saver_on = false;
                     if let Some(active) = link.as_mut() {
                         active.firmware = Some(fw);
                     }
@@ -609,6 +615,7 @@ fn event_loop(
                     control_input = Some(controller::Input::AppOpen);
                 }
                 DeviceEvent::Message(DeviceMessage::Saver { on, mode }) => {
+                    saver_on = on;
                     photos.saver(on, mode);
                 }
                 DeviceEvent::Message(DeviceMessage::SaverPhotoAck { id, ofs, ok }) => {
@@ -749,6 +756,23 @@ fn event_loop(
                 .unwrap_or_else(|p| p.into_inner())
                 .clone(),
         };
+
+        // "Install automatically" also updates the screen, once per version,
+        // while it shows the screensaver or the computer is locked.
+        if controller.config().updates.auto_install
+            && !flashing
+            && (saver_on || computer_locked)
+            && let Some(fw) = link.as_ref().and_then(|l| l.firmware.clone())
+            && flash::update_available(&fw)
+            && auto_flash_tried.as_deref() != Some(fw.as_str())
+        {
+            log!(
+                "updating the screen automatically ({fw} → {})",
+                flash::BUNDLED_VERSION
+            );
+            auto_flash_tried = Some(fw);
+            let _ = events.send(Event::Ui(UiRequest::UpdateScreen));
+        }
 
         if last_tick.elapsed() >= TICK {
             last_tick = Instant::now();

@@ -43,7 +43,9 @@ jobs:
           (cd artifacts/Deskscreen-windows && zip -q ../../release/Deskscreen-windows-portable.zip *)
           (cd artifacts/firmware && zip -q "../../release/deskscreen-firmware-$v.zip" *)
           cp packaging/macos/install.sh packaging/windows/install.ps1 release/
-          ls -la release
+          # The app checks its download against this before installing it.
+          (cd release && sha256sum * > SHA256SUMS)
+          ls -la release && cat release/SHA256SUMS
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

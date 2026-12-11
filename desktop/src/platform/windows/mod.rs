@@ -9,6 +9,7 @@ mod input;
 mod media;
 mod service;
 mod system;
+mod updates;
 
 use std::path::PathBuf;
 
@@ -23,6 +24,7 @@ pub use system::{
     attach_console, display_asleep, display_sleep, lock_screen, notify, reveal, session_locked,
     shell, shell_output, uses_24_hour_clock,
 };
+pub use updates::{idle_seconds, install_update};
 
 pub const SHORTCUTS_SUPPORTED: bool = false;
 

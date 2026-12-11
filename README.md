@@ -62,7 +62,11 @@ builds aren't signed by Apple or Microsoft). Then **update the screen** from the
 app: Status → *Update screen* (about a minute over USB; the app also offers it
 when the screen's firmware is older). Windows may need the WCH CH341SER driver
 if the screen doesn't show up as a COM port. The app tells you when a newer
-release is out.
+release is out and, with *Check for updates* on (Status page), downloads it
+in the background and offers **Restart now** (or installs it by itself while
+the computer is locked or idle, with *Install automatically*; that also updates
+the screen while it shows the screensaver). Downloads are checked against the
+release's `SHA256SUMS` before installing.
 
 On Windows, Shortcuts buttons aren't available (use a command: PowerShell),
 and call-app mute sends the app's shortcut without showing whether you're muted.
