@@ -184,7 +184,10 @@ fn applescript_string(text: &str) -> String {
 }
 
 fn read_default(key: &str) -> Option<String> {
-    let output = quiet(Command::new("/usr/bin/defaults").args(["read", "-g", key]))
+    let output = Command::new("/usr/bin/defaults")
+        .args(["read", "-g", key])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
         .output()
         .ok()?;
     output
@@ -337,6 +340,12 @@ pub fn take_reopened() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_the_clock_format() {
+        // Whatever this Mac uses, the setting must be readable (not silently "24 h").
+        assert!(super::read_default("AppleLocale").is_some_and(|l| !l.is_empty()));
+    }
+
     use super::*;
 
     #[test]

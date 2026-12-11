@@ -22,7 +22,7 @@ LV_FONT_DECLARE(font_small_14);
 LV_FONT_DECLARE(font_icons_44);
 LV_FONT_DECLARE(font_icons_24);
 LV_FONT_DECLARE(font_digits_72);
-LV_FONT_DECLARE(font_clock_150);
+LV_FONT_DECLARE(font_clock_128);
 
 namespace {
 
@@ -330,6 +330,17 @@ void flush_display(lv_disp_drv_t* display, const lv_area_t* area,
 void read_touch_raw(lv_indev_drv_t*, lv_indev_data_t* data) {
   const uint32_t since = millis() - injected.start_ms;
   if (injected.duration_ms > 0 && since < injected.duration_ms) {
+    // Like a real touch: one on a dark screen or the screensaver only wakes it.
+    static uint32_t checked_start = 0;
+    static bool injected_swallowed = false;
+    if (checked_start != injected.start_ms) {
+      checked_start = injected.start_ms;
+      injected_swallowed = backlight.touch(millis());
+    }
+    if (injected_swallowed) {
+      data->state = LV_INDEV_STATE_RELEASED;
+      return;
+    }
     data->state = LV_INDEV_STATE_PRESSED;
     data->point.x = injected.from.x + (injected.to.x - injected.from.x) *
                                           int32_t(since) / int32_t(injected.duration_ms);
@@ -1628,19 +1639,20 @@ void build_settings_page(lv_obj_t* tile) {
       lv_obj_set_style_anim_time(toggle, 0, 0);
       slot.toggle = toggle;
     } else if (def.kind == SettingKind::stepper) {
+      // Right to left: [+] 14 px from the edge, the value, [–].
       lv_obj_t* plus = make_step_button(row, LV_SYMBOL_PLUS, +1);
       lv_obj_align(plus, LV_ALIGN_RIGHT_MID, -14, 0);
       slot.value = make_label(row, &font_body_18, kInk, "");
       lv_obj_set_width(slot.value, 64);
       lv_obj_set_style_text_align(slot.value, LV_TEXT_ALIGN_CENTER, 0);
-      lv_obj_align_to(slot.value, plus, LV_ALIGN_OUT_LEFT_MID, -4, 0);
+      lv_obj_align(slot.value, LV_ALIGN_RIGHT_MID, -14 - 52 - 4, 0);
       lv_obj_t* minus = make_step_button(row, LV_SYMBOL_MINUS, -1);
-      lv_obj_align_to(minus, slot.value, LV_ALIGN_OUT_LEFT_MID, -4, 0);
+      lv_obj_align(minus, LV_ALIGN_RIGHT_MID, -14 - 52 - 4 - 64 - 4, 0);
     } else {
       lv_obj_t* chevron = make_label(row, &lv_font_montserrat_20, kMuted, LV_SYMBOL_RIGHT);
       lv_obj_align(chevron, LV_ALIGN_RIGHT_MID, -20, 0);
       slot.value = make_label(row, &font_body_18, kInk, "");
-      lv_obj_align_to(slot.value, chevron, LV_ALIGN_OUT_LEFT_MID, -12, 0);
+      lv_obj_align(slot.value, LV_ALIGN_RIGHT_MID, -48, 0);
     }
   }
 
@@ -1698,7 +1710,7 @@ void send_saver_state() {
 
 void place_saver_clock(int minute) {
   const bool photo = photos_mode() && photo_shown;
-  lv_obj_set_style_text_font(saver.time, photo ? &font_digits_72 : &font_clock_150, 0);
+  lv_obj_set_style_text_font(saver.time, photo ? &font_digits_72 : &font_clock_128, 0);
   lv_obj_set_style_text_font(saver.suffix, photo ? &font_body_18 : &font_title_28, 0);
   lv_obj_set_style_bg_opa(saver.clock, photo ? LV_OPA_50 : LV_OPA_TRANSP, 0);
   int dx = 0, dy = 0;
@@ -1777,10 +1789,11 @@ void build_saver() {
   lv_obj_set_flex_flow(line, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(line, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
   lv_obj_set_style_pad_column(line, 8, 0);
-  saver.time = make_label(line, &font_clock_150, kInk, "");
+  saver.time = make_label(line, &font_clock_128, kInk, "");
   saver.suffix = make_label(line, &font_title_28, kMuted, "");
-  lv_obj_set_style_pad_bottom(saver.suffix, 24, 0);
+  lv_obj_set_style_pad_bottom(saver.suffix, 18, 0);
   saver.date = make_label(saver.clock, &font_body_18, kMuted, "");
+  lv_obj_set_style_pad_top(saver.date, 6, 0);
 }
 
 // time: the computer's local time of day, format and date (every minute).
