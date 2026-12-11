@@ -17,6 +17,7 @@ pub const MAX_RESTARTS: u32 = 3;
 pub enum Slot {
     Art,
     Icon(u8),
+    Photo,
 }
 
 /// Identifies the message a device ack refers to.
@@ -24,12 +25,14 @@ pub enum Slot {
 pub enum AckKey {
     Art { id: u32, ofs: u32 },
     Icon { index: u8, id: u32 },
+    Photo { id: u32, ofs: u32 },
 }
 
 fn slot_of(message: &HostMessage) -> Option<Slot> {
     match message {
         HostMessage::Art { .. } => Some(Slot::Art),
         HostMessage::QaIcon { index, .. } => Some(Slot::Icon(*index)),
+        HostMessage::SaverPhoto { .. } => Some(Slot::Photo),
         _ => None,
     }
 }
@@ -41,6 +44,7 @@ fn key_of(message: &HostMessage) -> Option<AckKey> {
             index: *index,
             id: *id,
         }),
+        HostMessage::SaverPhoto { id, ofs, .. } => Some(AckKey::Photo { id: *id, ofs: *ofs }),
         _ => None,
     }
 }

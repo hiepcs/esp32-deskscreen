@@ -17,7 +17,7 @@ use slint::{
 use crate::config::{self, ActionKind, Builtin, Color, Config, Live, Mute, QuickAction, Step};
 use crate::engine::Engine;
 use crate::platform as os;
-use crate::protocol::SettingsPatch;
+use crate::protocol::{IdleMode, SettingsPatch};
 use crate::{hotkey, log};
 
 slint::include_modules!();
@@ -37,6 +37,39 @@ const BUILTINS: [(Builtin, &str); 9] = [
     (Builtin::VolumeDown, "Volume down"),
     (Builtin::FocusToggle, "Start / pause focus timer"),
 ];
+
+/// "Turn off after" choices for the screensaver (minutes; 0 = never).
+const SAVER_OFF: [(u32, &str); 6] = [
+    (15, "15 minutes"),
+    (30, "30 minutes"),
+    (60, "1 hour"),
+    (120, "2 hours"),
+    (240, "4 hours"),
+    (0, "Never"),
+];
+
+/// How long each screensaver photo stays up (seconds).
+const PHOTO_EVERY: [(u32, &str); 6] = [
+    (10, "10 seconds"),
+    (30, "30 seconds"),
+    (60, "1 minute"),
+    (300, "5 minutes"),
+    (900, "15 minutes"),
+    (3600, "1 hour"),
+];
+
+/// The choice closest to `value` (an exact match wins; 0 only matches 0).
+fn nearest(choices: &[(u32, &str)], value: u32) -> usize {
+    choices
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, (v, _))| if (*v == 0) != (value == 0) { u32::MAX } else { v.abs_diff(value) })
+        .map_or(0, |(i, _)| i)
+}
+
+fn half_hours() -> Vec<SharedString> {
+    (0..48).map(|i| format!("{:02}:{:02}", i / 2, i % 2 * 30).into()).collect()
+}
 
 const COLORS: [Color; 9] = [
     Color::Gray,
@@ -820,22 +853,30 @@ fn refresh_status(window: &MainWindow) {
         window.set_sessions_today(status.sessions_today as i32);
         window.set_accessibility(os::accessibility_granted());
         window.set_start_at_login(os::starts_at_login());
-        let s = status.settings.unwrap_or(crate::protocol::DeviceSettings {
-            flip: false,
-            nav_tabs: true,
-            nav_dots: true,
-            nav_hold: true,
-            off_idle: true,
-            off_sleep: true,
-            off_offline: true,
-        });
+        let s = status.settings.unwrap_or_default();
         window.set_flip(s.flip);
         window.set_nav_tabs(s.nav_tabs);
         window.set_nav_dots(s.nav_dots);
         window.set_nav_hold(s.nav_hold);
-        window.set_off_idle(s.off_idle);
         window.set_off_sleep(s.off_sleep);
         window.set_off_offline(s.off_offline);
+        window.set_has_screensaver(status.settings.is_none_or(|s| s.has_screensaver()));
+        window.set_bright(i32::from(s.bright));
+        window.set_night(s.night);
+        window.set_night_bright(i32::from(s.night_bright));
+        window.set_night_from(i32::from(s.night_from / 30));
+        window.set_night_to(i32::from(s.night_to / 30));
+        window.set_idle_index(match s.idle_mode() {
+            IdleMode::Clock => 0,
+            IdleMode::Photos => 1,
+            IdleMode::Off => 2,
+        });
+        window.set_saver_off_index(nearest(&SAVER_OFF, u32::from(s.saver_off)) as i32);
+        let screensaver = &status.config.screensaver;
+        let folder = screensaver.folder(&os::support_dir());
+        window.set_photos_folder(folder.display().to_string().into());
+        window.set_photo_count(crate::saver::list_photos(&folder).len() as i32);
+        window.set_photo_every_index(nearest(&PHOTO_EVERY, screensaver.every_secs) as i32);
         // Pick up a config edited elsewhere (by hand), unless we're mid-edit.
         let loaded = !status.config_path.as_os_str().is_empty();
         if loaded && state.message.is_empty() && state.saved.as_ref() != Some(&status.config) {
@@ -1358,6 +1399,70 @@ fn wire(window: &MainWindow) {
         }
     });
 
+    let w = window.as_weak();
+    window.on_set_setting_int(move |key, value| {
+        let mut patch = SettingsPatch::default();
+        let percent = |low: i32| Some(value.clamp(low, 100) as u8);
+        match key.as_str() {
+            "bright" => patch.bright = percent(10),
+            "night_bright" => patch.night_bright = percent(5),
+            "night_from" => patch.night_from = Some(value.clamp(0, 1439) as u16),
+            "night_to" => patch.night_to = Some(value.clamp(0, 1439) as u16),
+            "idle" => {
+                patch.idle = Some(match value {
+                    1 => IdleMode::Photos,
+                    2 => IdleMode::Off,
+                    _ => IdleMode::Clock,
+                })
+            }
+            "saver_off_index" => {
+                patch.saver_off = SAVER_OFF.get(value as usize).map(|(minutes, _)| *minutes as u16)
+            }
+            _ => return,
+        }
+        with_state(|state| state.engine.set_settings(patch));
+        if let Some(window) = w.upgrade() {
+            refresh_status(&window);
+        }
+    });
+
+    let w = window.as_weak();
+    window.on_choose_photos_folder(move || {
+        let Some(window) = w.upgrade() else { return };
+        let current = with_state(|state| state.config.screensaver.folder(&os::support_dir()));
+        let _ = std::fs::create_dir_all(&current);
+        let Some(dir) = rfd::FileDialog::new()
+            .set_title("Choose the folder of screensaver photos")
+            .set_directory(&current)
+            .pick_folder()
+        else {
+            return;
+        };
+        with_state(|state| {
+            state.config.screensaver.photos_dir = dir.display().to_string();
+            state.apply();
+        });
+        refresh(&window);
+        refresh_status(&window);
+    });
+
+    window.on_open_photos_folder(|| {
+        let folder = with_state(|state| state.config.screensaver.folder(&os::support_dir()));
+        let _ = std::fs::create_dir_all(&folder);
+        let _ = os::open(&folder.display().to_string());
+    });
+
+    let w = window.as_weak();
+    window.on_set_photo_every(move |index| {
+        let Some(window) = w.upgrade() else { return };
+        let Some((secs, _)) = PHOTO_EVERY.get(index as usize) else { return };
+        with_state(|state| {
+            state.config.screensaver.every_secs = *secs;
+            state.apply();
+        });
+        refresh_status(&window);
+    });
+
     window.on_grant_accessibility(|| {
         os::request_accessibility();
         os::open_accessibility_settings();
@@ -1575,6 +1680,13 @@ fn build_window(engine: Engine) -> Result<MainWindow, String> {
             .filter(|(b, _)| *b != Builtin::FocusToggle)
             .map(|(_, t)| SharedString::from(*t))
             .collect::<Vec<_>>(),
+    )));
+    window.set_half_hours(ModelRc::new(VecModel::from(half_hours())));
+    window.set_saver_off_titles(ModelRc::new(VecModel::from(
+        SAVER_OFF.iter().map(|(_, t)| SharedString::from(*t)).collect::<Vec<_>>(),
+    )));
+    window.set_photo_every_titles(ModelRc::new(VecModel::from(
+        PHOTO_EVERY.iter().map(|(_, t)| SharedString::from(*t)).collect::<Vec<_>>(),
     )));
     window.set_mute_titles(ModelRc::new(VecModel::from(
         mute_titles()
@@ -1829,6 +1941,15 @@ mod tests {
         for i in 0..6 {
             assert_eq!(step_index(&empty_step(i)), i);
         }
+    }
+
+    #[test]
+    fn nearest_choices() {
+        assert_eq!(nearest(&SAVER_OFF, 60), 2);
+        assert_eq!(nearest(&SAVER_OFF, 0), 5);
+        assert_eq!(nearest(&SAVER_OFF, 45), 1);
+        assert_eq!(nearest(&PHOTO_EVERY, 3600), 5);
+        assert_eq!(half_hours()[44], "22:00");
     }
 
     #[test]

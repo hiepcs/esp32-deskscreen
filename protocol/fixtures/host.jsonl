@@ -18,3 +18,6 @@
 {"t":"settings.set","v":1,"flip":true}
 {"t":"debug.touchlog","v":1,"on":true}
 {"t":"qa.icon","v":1,"index":6,"id":12345,"d":"/9j/4AAQ"}
+{"t":"settings.set","v":1,"bright":60,"idle":"photos","night":true,"night_from":1320,"night_to":420,"night_bright":20,"saver_off":60}
+{"t":"time","v":1,"sec":75900,"h24":false,"date":"Thursday, December 10"}
+{"t":"saver.photo","v":1,"id":2,"len":6,"ofs":0,"d":"/9j/4AAQ"}

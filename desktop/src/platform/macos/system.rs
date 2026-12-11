@@ -183,6 +183,31 @@ fn applescript_string(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+fn read_default(key: &str) -> Option<String> {
+    let output = quiet(Command::new("/usr/bin/defaults").args(["read", "-g", key]))
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// The clock format chosen in System Settings → General → Date & Time, or
+/// the region's usual one.
+pub fn uses_24_hour_clock() -> bool {
+    if read_default("AppleICUForce24HourTime").as_deref() == Some("1") {
+        return true;
+    }
+    if read_default("AppleICUForce12HourTime").as_deref() == Some("1")
+        || read_default("AppleICUForce24HourTime").as_deref() == Some("0")
+    {
+        return false;
+    }
+    let locale = read_default("AppleLocale").unwrap_or_default();
+    !crate::text::region_uses_12_hour_clock(&locale)
+}
+
 pub fn notify(title: &str, body: &str) {
     let script = format!(
         "display notification {} with title {}",

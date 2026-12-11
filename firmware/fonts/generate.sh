@@ -15,3 +15,7 @@ gen font_small_14 BeVietnamPro-Regular.ttf 14
 npx --yes --registry=https://registry.npmjs.org/ lv_font_conv@1.5.3 --font src/BeVietnamPro-SemiBold.ttf \
   -r 0x30-0x3A --size 72 --bpp 4 --format lvgl --no-compress --lv-include lvgl.h \
   --lv-font-name font_digits_72 -o ../src/fonts/font_digits_72.c
+# Screensaver clock: digits and colon only.
+npx --yes --registry=https://registry.npmjs.org/ lv_font_conv@1.5.3 --font src/BeVietnamPro-Regular.ttf \
+  -r 0x30-0x3A --size 150 --bpp 4 --format lvgl --no-compress --lv-include lvgl.h \
+  --lv-font-name font_clock_150 -o ../src/fonts/font_clock_150.c

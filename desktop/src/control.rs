@@ -28,6 +28,8 @@ pub enum Request {
         y2: u16,
     },
     TouchLog(bool),
+    /// Debug: one raw JSON line for the device.
+    Raw(String),
 }
 
 pub fn encode(request: &Request) -> String {
@@ -37,11 +39,15 @@ pub fn encode(request: &Request) -> String {
         Request::Hold { x, y } => format!("hold {x} {y}"),
         Request::TouchLog(on) => format!("touchlog {}", if *on { "on" } else { "off" }),
         Request::Swipe { x1, y1, x2, y2 } => format!("swipe {x1} {y1} {x2} {y2}"),
+        Request::Raw(line) => format!("send {line}"),
     }
 }
 
 pub fn parse(text: &str) -> Option<Request> {
     let text = text.trim();
+    if let Some(line) = text.strip_prefix("send ") {
+        return Some(Request::Raw(line.to_owned()));
+    }
     if let Some(path) = text.strip_prefix("snap ") {
         return Some(Request::Snapshot(PathBuf::from(path)));
     }

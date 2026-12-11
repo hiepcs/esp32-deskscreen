@@ -64,6 +64,18 @@ pub fn to_device_text(input: &str) -> String {
     capped
 }
 
+/// Regions that usually show a 12-hour clock (`en_US`, `en-AU`…).
+pub fn region_uses_12_hour_clock(locale: &str) -> bool {
+    const REGIONS: &[&str] = &[
+        "US", "CA", "AU", "NZ", "PH", "IN", "PK", "BD", "EG", "SA", "CO", "MX", "SV", "HN", "NI", "MY",
+    ];
+    let region = locale
+        .split(['_', '-', '@', '.'])
+        .nth(1)
+        .unwrap_or_default();
+    REGIONS.contains(&region)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

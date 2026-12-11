@@ -14,3 +14,6 @@
 {"t":"app.open","v":1}
 {"t":"qa.icon_ack","v":1,"index":6,"id":12345,"ok":true}
 {"t":"focus.event","v":1,"event":"paused","round":0,"next_min":0}
+{"t":"settings","v":1,"flip":true,"night":true,"nav_tabs":true,"nav_dots":true,"nav_hold":true,"off_sleep":false,"off_offline":true,"bright":80,"idle":"clock","saver_off":60,"night_bright":20,"night_from":1320,"night_to":420}
+{"t":"saver","v":1,"on":true,"mode":"photos"}
+{"t":"saver.photo_ack","v":1,"id":2,"ofs":0,"ok":true}

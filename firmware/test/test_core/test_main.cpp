@@ -95,30 +95,37 @@ void test_art_new_image_restarts() {
   TEST_ASSERT_EQUAL_UINT32(4, art.id());
 }
 
+BacklightRules idle_off() {
+  BacklightRules rules;
+  rules.idle = IdleMode::off;
+  return rules;
+}
+
 void test_backlight_on_while_connected_and_playing() {
   Backlight light;
   TEST_ASSERT_TRUE(light.on(0));  // boot grace
   light.host_line(1000);
-  light.set_playback(Playback::playing);
+  light.set_playback(Playback::playing, 1000);
   TEST_ASSERT_TRUE(light.connected(1000));
   TEST_ASSERT_TRUE(light.on(1000));
-  light.set_playback(Playback::paused);
+  light.set_playback(Playback::paused, 1000);
   TEST_ASSERT_TRUE(light.on(1000));
 }
 
 void test_backlight_off_when_idle_and_back_on_when_playing() {
   Backlight light;
+  light.set_rules(idle_off());
   light.host_line(1000);
-  light.set_playback(Playback::idle);
+  light.set_playback(Playback::idle, 1000);
   TEST_ASSERT_FALSE(light.on(1000));
-  light.set_playback(Playback::playing);
+  light.set_playback(Playback::playing, 1000);
   TEST_ASSERT_TRUE(light.on(1000));
 }
 
 void test_backlight_off_when_display_sleeps() {
   Backlight light;
   light.host_line(1000);
-  light.set_playback(Playback::playing);
+  light.set_playback(Playback::playing, 1000);
   light.set_display_asleep(true);
   TEST_ASSERT_FALSE(light.on(1000));
   light.set_display_asleep(false);
@@ -128,7 +135,7 @@ void test_backlight_off_when_display_sleeps() {
 void test_backlight_off_after_offline_grace() {
   Backlight light;
   light.host_line(1000);
-  light.set_playback(Playback::playing);
+  light.set_playback(Playback::playing, 1000);
   TEST_ASSERT_FALSE(light.connected(1000 + kOfflineAfterMs));
   TEST_ASSERT_TRUE(light.on(1000 + kBacklightOfflineGraceMs - 1));
   TEST_ASSERT_FALSE(light.on(1000 + kBacklightOfflineGraceMs));
@@ -139,8 +146,9 @@ void test_backlight_off_after_offline_grace() {
 
 void test_touch_wakes_and_is_swallowed_only_when_off() {
   Backlight light;
+  light.set_rules(idle_off());
   light.host_line(1000);
-  light.set_playback(Playback::idle);
+  light.set_playback(Playback::idle, 1000);
   TEST_ASSERT_TRUE(light.touch(2000));  // was off: swallow
   TEST_ASSERT_TRUE(light.on(2000 + kTouchWakeMs - 1));
   TEST_ASSERT_FALSE(light.touch(3000));  // already on: act on it
@@ -149,13 +157,12 @@ void test_touch_wakes_and_is_swallowed_only_when_off() {
 
 void test_backlight_rules_can_be_turned_off() {
   BacklightRules keep_on;
-  keep_on.off_when_idle = false;
   keep_on.off_when_display_asleep = false;
   keep_on.off_when_offline = false;
   Backlight light;
   light.set_rules(keep_on);
   light.host_line(1000);
-  light.set_playback(Playback::idle);
+  light.set_playback(Playback::idle, 1000);
   light.set_display_asleep(true);
   TEST_ASSERT_TRUE(light.on(1000));
   TEST_ASSERT_TRUE(light.on(1000 + kBacklightOfflineGraceMs * 10));
@@ -163,12 +170,11 @@ void test_backlight_rules_can_be_turned_off() {
 
 void test_backlight_rules_are_independent() {
   BacklightRules only_sleep;
-  only_sleep.off_when_idle = false;
   only_sleep.off_when_offline = false;
   Backlight light;
   light.set_rules(only_sleep);
   light.host_line(1000);
-  light.set_playback(Playback::idle);
+  light.set_playback(Playback::idle, 1000);
   TEST_ASSERT_TRUE(light.on(1000));
   light.set_display_asleep(true);
   TEST_ASSERT_FALSE(light.on(1000));
@@ -177,14 +183,141 @@ void test_backlight_rules_are_independent() {
 void test_stale_host_state_doesnt_keep_screen_dark_when_offline_rule_is_off() {
   // Idle/asleep were reported, then the Mac vanished: with "off when offline"
   // disabled the screen comes back rather than staying dark on stale state.
-  BacklightRules rules;
+  BacklightRules rules = idle_off();
   rules.off_when_offline = false;
   Backlight light;
   light.set_rules(rules);
   light.host_line(1000);
-  light.set_playback(Playback::idle);
+  light.set_playback(Playback::idle, 1000);
   TEST_ASSERT_FALSE(light.on(2000));
   TEST_ASSERT_TRUE(light.on(1000 + kBacklightOfflineGraceMs));
+}
+
+void test_idle_shows_the_screensaver_then_turns_off() {
+  Backlight light;  // default: clock, off after 60 min
+  light.host_line(1000);
+  light.set_playback(Playback::playing, 1000);
+  TEST_ASSERT_TRUE(light.state(1000) == ScreenState::on);
+  light.set_playback(Playback::idle, 5000);
+  TEST_ASSERT_TRUE(light.state(5000) == ScreenState::saver);
+  light.host_line(5000 + 59 * 60000);
+  TEST_ASSERT_TRUE(light.state(5000 + 59 * 60000) == ScreenState::saver);
+  light.host_line(5000 + 60 * 60000);
+  TEST_ASSERT_TRUE(light.state(5000 + 60 * 60000) == ScreenState::off);
+  // Staying idle doesn't restart the time; playing again does.
+  light.set_playback(Playback::idle, 5000 + 60 * 60000);
+  TEST_ASSERT_TRUE(light.state(5000 + 60 * 60000) == ScreenState::off);
+}
+
+void test_touching_the_screensaver_shows_pages_and_is_swallowed() {
+  Backlight light;
+  light.host_line(1000);
+  light.set_playback(Playback::idle, 1000);
+  TEST_ASSERT_TRUE(light.touch(2000));  // saver: swallow
+  TEST_ASSERT_TRUE(light.state(2000) == ScreenState::on);
+  TEST_ASSERT_FALSE(light.touch(3000));  // pages: act on it
+  light.host_line(3000 + kTouchWakeMs);
+  TEST_ASSERT_TRUE(light.state(3000 + kTouchWakeMs) == ScreenState::saver);
+  // The saver's hour counts from the last touch.
+  BacklightRules rules;
+  rules.saver_off_min = 1;
+  light.set_rules(rules);
+  light.host_line(3000 + kTouchWakeMs + 59000);
+  TEST_ASSERT_TRUE(light.state(3000 + kTouchWakeMs + 59000) == ScreenState::saver);
+}
+
+void test_screensaver_never_off_and_not_during_focus_or_sleep() {
+  BacklightRules rules;
+  rules.saver_off_min = 0;
+  Backlight light;
+  light.set_rules(rules);
+  light.host_line(1000);
+  light.set_playback(Playback::idle, 1000);
+  light.host_line(10 * 3600000u);
+  TEST_ASSERT_TRUE(light.state(10 * 3600000u) == ScreenState::saver);
+  light.set_focus_active(true);
+  TEST_ASSERT_TRUE(light.state(10 * 3600000u) == ScreenState::on);
+  light.set_focus_active(false);
+  light.set_display_asleep(true);
+  TEST_ASSERT_TRUE(light.state(10 * 3600000u) == ScreenState::off);
+}
+
+void test_idle_mode_names() {
+  TEST_ASSERT_TRUE(parse_idle_mode("off") == IdleMode::off);
+  TEST_ASSERT_TRUE(parse_idle_mode("photos") == IdleMode::photos);
+  TEST_ASSERT_TRUE(parse_idle_mode("clock") == IdleMode::clock);
+  TEST_ASSERT_TRUE(parse_idle_mode("?") == IdleMode::clock);
+  TEST_ASSERT_EQUAL_STRING("photos", idle_mode_name(IdleMode::photos));
+}
+
+void test_night_window_wraps_midnight() {
+  TEST_ASSERT_TRUE(in_window(23 * 60, 22 * 60, 7 * 60));
+  TEST_ASSERT_TRUE(in_window(0, 22 * 60, 7 * 60));
+  TEST_ASSERT_FALSE(in_window(7 * 60, 22 * 60, 7 * 60));
+  TEST_ASSERT_FALSE(in_window(12 * 60, 22 * 60, 7 * 60));
+  TEST_ASSERT_TRUE(in_window(13 * 60, 12 * 60, 14 * 60));
+  TEST_ASSERT_FALSE(in_window(5, 5, 5));
+}
+
+void test_brightness_by_state_and_time() {
+  BrightnessRules rules;
+  rules.day_percent = 80;
+  rules.night_percent = 30;
+  TEST_ASSERT_EQUAL_UINT8(80, brightness_percent(ScreenState::on, rules, 12 * 60));
+  TEST_ASSERT_EQUAL_UINT8(30, brightness_percent(ScreenState::on, rules, 23 * 60));
+  TEST_ASSERT_EQUAL_UINT8(15, brightness_percent(ScreenState::saver, rules, 23 * 60));
+  TEST_ASSERT_EQUAL_UINT8(80, brightness_percent(ScreenState::saver, rules, 12 * 60));
+  TEST_ASSERT_EQUAL_UINT8(80, brightness_percent(ScreenState::on, rules, -1));  // time unknown
+  TEST_ASSERT_EQUAL_UINT8(0, brightness_percent(ScreenState::off, rules, 12 * 60));
+  rules.dim_at_night = false;
+  TEST_ASSERT_EQUAL_UINT8(80, brightness_percent(ScreenState::on, rules, 23 * 60));
+  rules.dim_at_night = true;
+  rules.night_percent = 5;
+  TEST_ASSERT_EQUAL_UINT8(3, brightness_percent(ScreenState::saver, rules, 23 * 60));
+}
+
+void test_pwm_duty_is_gamma_and_never_zero() {
+  TEST_ASSERT_EQUAL_UINT8(0, pwm_duty(0));
+  TEST_ASSERT_EQUAL_UINT8(255, pwm_duty(100));
+  TEST_ASSERT_EQUAL_UINT8(64, pwm_duty(50));
+  TEST_ASSERT_EQUAL_UINT8(1, pwm_duty(3));
+  for (uint8_t p = 1; p < 100; ++p) TEST_ASSERT_TRUE(pwm_duty(p) <= pwm_duty(p + 1));
+}
+
+void test_local_clock_advances_and_wraps() {
+  LocalClock clock;
+  TEST_ASSERT_FALSE(clock.known());
+  TEST_ASSERT_EQUAL_INT(-1, clock.minute_of_day(0));
+  clock.set(23 * 3600 + 59 * 60 + 30, 1000);
+  TEST_ASSERT_EQUAL_INT(23 * 60 + 59, clock.minute_of_day(1000));
+  TEST_ASSERT_EQUAL_INT(0, clock.minute_of_day(31000));
+  TEST_ASSERT_EQUAL_INT32(5, clock.sec_of_day(36000));
+}
+
+void test_clock_text() {
+  ClockText t = format_clock(21 * 3600 + 5 * 60, true);
+  TEST_ASSERT_EQUAL_STRING("21:05", t.time.c_str());
+  TEST_ASSERT_EQUAL_STRING("", t.suffix.c_str());
+  t = format_clock(21 * 3600 + 5 * 60, false);
+  TEST_ASSERT_EQUAL_STRING("9:05", t.time.c_str());
+  TEST_ASSERT_EQUAL_STRING("PM", t.suffix.c_str());
+  t = format_clock(5 * 60, false);
+  TEST_ASSERT_EQUAL_STRING("12:05", t.time.c_str());
+  TEST_ASSERT_EQUAL_STRING("AM", t.suffix.c_str());
+  t = format_clock(7 * 3600, true);
+  TEST_ASSERT_EQUAL_STRING("07:00", t.time.c_str());
+}
+
+void test_saver_offset_stays_in_range() {
+  for (int m = 0; m < 200; ++m) {
+    int dx = 0, dy = 0;
+    saver_offset(m, 20, dx, dy);
+    TEST_ASSERT_TRUE(dx >= -20 && dx <= 20 && dy >= -20 && dy <= 20);
+  }
+  int a = 0, b = 0, c = 0, d = 0;
+  saver_offset(0, 20, a, b);
+  saver_offset(1, 20, c, d);
+  TEST_ASSERT_TRUE(a != c || b != d);
 }
 
 void test_flip_maps_points_and_rects() {
@@ -329,7 +462,7 @@ void test_focus_survives_millis_wrap() {
 void test_running_focus_keeps_screen_on_except_display_sleep() {
   Backlight light;
   light.host_line(1000);
-  light.set_playback(Playback::idle);
+  light.set_playback(Playback::idle, 1000);
   light.set_focus_active(true);
   TEST_ASSERT_TRUE(light.on(1000));
   TEST_ASSERT_TRUE(light.on(1000 + kBacklightOfflineGraceMs * 3));
@@ -340,8 +473,9 @@ void test_running_focus_keeps_screen_on_except_display_sleep() {
 
 void test_wake_overrides_rules_for_a_while() {
   Backlight light;
+  light.set_rules(idle_off());
   light.host_line(1000);
-  light.set_playback(Playback::idle);
+  light.set_playback(Playback::idle, 1000);
   light.wake(2000, 5000);
   TEST_ASSERT_TRUE(light.on(6999));
   TEST_ASSERT_FALSE(light.on(7000));
@@ -450,6 +584,16 @@ int main(int, char**) {
   RUN_TEST(test_backlight_rules_can_be_turned_off);
   RUN_TEST(test_backlight_rules_are_independent);
   RUN_TEST(test_stale_host_state_doesnt_keep_screen_dark_when_offline_rule_is_off);
+  RUN_TEST(test_idle_shows_the_screensaver_then_turns_off);
+  RUN_TEST(test_touching_the_screensaver_shows_pages_and_is_swallowed);
+  RUN_TEST(test_screensaver_never_off_and_not_during_focus_or_sleep);
+  RUN_TEST(test_idle_mode_names);
+  RUN_TEST(test_night_window_wraps_midnight);
+  RUN_TEST(test_brightness_by_state_and_time);
+  RUN_TEST(test_pwm_duty_is_gamma_and_never_zero);
+  RUN_TEST(test_local_clock_advances_and_wraps);
+  RUN_TEST(test_clock_text);
+  RUN_TEST(test_saver_offset_stays_in_range);
   RUN_TEST(test_flip_maps_points_and_rects);
   RUN_TEST(test_rotate_block_180);
   RUN_TEST(test_focus_start_and_count_down);

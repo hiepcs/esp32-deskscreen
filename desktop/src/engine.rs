@@ -23,7 +23,7 @@ use crate::protocol::{
 use crate::serial::{self, LineReader, ReadOutcome};
 use crate::session::{Clock, Environment, Input, Session};
 use crate::volume::VolumeReading;
-use crate::{appicon, artwork, log};
+use crate::{appicon, artwork, log, saver};
 
 use serialport::SerialPort;
 
@@ -91,6 +91,8 @@ enum Event {
     Device { generation: u64, event: DeviceEvent },
     SerialLost { generation: u64 },
     Ui(UiRequest),
+    /// A screensaver photo, prepared off the loop (`None`: couldn't read it).
+    Photo(Option<Vec<u8>>),
 }
 
 struct MacEnvironment {
@@ -467,6 +469,10 @@ fn event_loop(
     let mut last_config_check = Instant::now();
     let mut snapshot: Option<control::Snapshot> = None;
     let mut outbox = Outbox::new();
+    let mut time_sync = saver::TimeSync::default();
+    let mut photos = saver::Photos::new(clock().epoch_ms);
+    let mut h24 = os::uses_24_hour_clock();
+    let mut h24_checked = Instant::now();
 
     loop {
         // However the link was lost (read error, write error), forget device state.
@@ -503,6 +509,9 @@ fn event_loop(
                     }
                     outbox.clear();
                     outgoing = session.handle(Input::DeviceReady, clock());
+                    time_sync.device_ready();
+                    photos.device_ready();
+                    outgoing.extend(time_sync.tick(chrono::Local::now().naive_local(), h24));
                     control_input = Some(controller::Input::DeviceReady);
                 }
                 DeviceEvent::Message(DeviceMessage::Command { action }) => {
@@ -551,6 +560,15 @@ fn event_loop(
                 DeviceEvent::Message(DeviceMessage::AppOpen) => {
                     control_input = Some(controller::Input::AppOpen);
                 }
+                DeviceEvent::Message(DeviceMessage::Saver { on, mode }) => {
+                    photos.saver(on, mode);
+                }
+                DeviceEvent::Message(DeviceMessage::SaverPhotoAck { id, ofs, ok }) => {
+                    let (next, notice) =
+                        outbox.ack(AckKey::Photo { id, ofs }, ok, clock().mono_ms);
+                    log_notice(notice);
+                    send(&mut link, &next);
+                }
                 DeviceEvent::Unknown | DeviceEvent::Noise => {}
                 DeviceEvent::Malformed => log!("device sent a malformed line"),
                 DeviceEvent::UnsupportedVersion(version) => {
@@ -581,6 +599,14 @@ fn event_loop(
             Some(Event::Ui(UiRequest::SetSettings(patch))) => {
                 if controller.settings().is_some() {
                     control_input = Some(controller::Input::SetSettings(patch));
+                }
+            }
+            Some(Event::Photo(jpeg)) => {
+                let id = photos.prepared(clock().mono_ms, jpeg.is_some());
+                if let Some(jpeg) = jpeg
+                    && photos.showing()
+                {
+                    outgoing.extend(saver::chunks(id, &jpeg));
                 }
             }
             Some(_) | None => {}
@@ -632,6 +658,30 @@ fn event_loop(
 
         if last_tick.elapsed() >= TICK {
             last_tick = Instant::now();
+            if h24_checked.elapsed() >= Duration::from_secs(600) {
+                h24_checked = Instant::now();
+                h24 = os::uses_24_hour_clock();
+            }
+            if link.as_ref().is_some_and(|l| l.firmware.is_some()) {
+                let mut timed: Vec<HostMessage> = Vec::new();
+                timed.extend(time_sync.tick(chrono::Local::now().naive_local(), h24));
+                let screensaver = &controller.config().screensaver;
+                let folder = screensaver.folder(&paths.support_dir);
+                if let Some(path) =
+                    photos.due(clock().mono_ms, screensaver.every_secs, || saver::list_photos(&folder))
+                {
+                    let events = events.clone();
+                    thread::spawn(move || {
+                        let jpeg = os::open_image(&path).and_then(|image| saver::prepare_photo(&image));
+                        if jpeg.is_none() {
+                            log!("screensaver: couldn't use {}", path.display());
+                        }
+                        let _ = events.send(Event::Photo(jpeg));
+                    });
+                }
+                let timed = outbox.push(timed, clock().mono_ms);
+                send(&mut link, &timed);
+            }
             // Live value buttons refresh on their own schedules.
             let out = controller.handle(controller::Input::Tick {
                 mono_ms: clock().mono_ms,
@@ -677,6 +727,11 @@ fn event_loop(
                 }
                 Some(Request::Swipe { x1, y1, x2, y2 }) => {
                     send(&mut link, &[HostMessage::DebugSwipe { x1, y1, x2, y2 }]);
+                }
+                Some(Request::Raw(line)) => {
+                    if let Some(active) = link.as_mut() {
+                        let _ = active.port.write_all(format!("{}\n", line.trim()).as_bytes());
+                    }
                 }
                 None => {}
             }

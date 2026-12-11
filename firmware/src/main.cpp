@@ -22,10 +22,11 @@ LV_FONT_DECLARE(font_small_14);
 LV_FONT_DECLARE(font_icons_44);
 LV_FONT_DECLARE(font_icons_24);
 LV_FONT_DECLARE(font_digits_72);
+LV_FONT_DECLARE(font_clock_150);
 
 namespace {
 
-constexpr const char* kFirmwareVersion = "0.2.0";
+constexpr const char* kFirmwareVersion = "0.3.0";
 constexpr uint32_t kBaud = 1000000;
 constexpr size_t kMaxLineBytes = 6144;
 constexpr size_t kSerialRxBuffer = 32768;
@@ -71,8 +72,6 @@ desk::Playback playback = desk::Playback::unknown;
 uint32_t wanted_art_id = 0;
 uint32_t shown_art_id = 0;
 bool was_connected = false;
-bool backlight_applied = false;
-bool backlight_known = false;
 bool swallowing_touch = false;
 // debug.tap / debug.swipe: a synthetic press moving from `from` to `to`.
 struct InjectedGesture {
@@ -141,58 +140,85 @@ struct Settings {
   bool nav_dots = true;
   bool nav_hold = true;
   desk::BacklightRules backlight;
+  desk::BrightnessRules brightness;
 } settings;
 
 enum class SettingId {
-  flip, nav_tabs, nav_dots, nav_hold, off_idle, off_sleep, off_offline
+  flip, brightness, night, idle, nav_tabs, nav_dots, nav_hold, off_sleep, off_offline
 };
+// toggle: on/off switch; stepper: – value +; choice: tap to cycle.
+enum class SettingKind { toggle, stepper, choice };
 
 struct SettingDef {
   SettingId id;
-  const char* key;  // NVS key, max 15 chars
+  SettingKind kind;
+  const char* key;  // NVS key and protocol field, max 15 chars
   const char* group;  // heading shown above the first row of each group
   const char* title;
   const char* detail;
 };
 
 // Add settings here; each becomes a row on the Settings page.
-constexpr std::array<SettingDef, 7> kSettings{{
-    {SettingId::flip, "flip", "Display", "Flip screen",
+constexpr std::array<SettingDef, 9> kSettings{{
+    {SettingId::flip, SettingKind::toggle, "flip", "Display", "Flip screen",
      "Turn the picture upside down"},
-    {SettingId::nav_tabs, "nav_tabs", "Changing pages", "Tab bar",
-     "Page icons along the bottom"},
-    {SettingId::nav_dots, "nav_dots", "Changing pages", "Tap page dots",
-     "When the tab bar is off"},
-    {SettingId::nav_hold, "nav_hold", "Changing pages", "Hold for page picker",
-     "Press anywhere for a moment"},
-    {SettingId::off_idle, "off_idle", "Screen off", "When idle",
+    {SettingId::brightness, SettingKind::stepper, "bright", "Display", "Brightness", ""},
+    {SettingId::night, SettingKind::toggle, "night", "Display", "Dim at night", ""},
+    {SettingId::idle, SettingKind::choice, "idle", "When idle", "Screensaver",
      "After 10 minutes with nothing playing"},
-    {SettingId::off_sleep, "off_sleep", "Screen off", "With Mac display",
-     "When the Mac's display goes to sleep"},
-    {SettingId::off_offline, "off_offline", "Screen off", "When offline",
-     "30 seconds after losing the Mac"},
+    {SettingId::nav_tabs, SettingKind::toggle, "nav_tabs", "Changing pages", "Tab bar",
+     "Page icons along the bottom"},
+    {SettingId::nav_dots, SettingKind::toggle, "nav_dots", "Changing pages", "Tap page dots",
+     "When the tab bar is off"},
+    {SettingId::nav_hold, SettingKind::toggle, "nav_hold", "Changing pages",
+     "Hold for page picker", "Press anywhere for a moment"},
+    {SettingId::off_sleep, SettingKind::toggle, "off_sleep", "Screen off",
+     "With the computer's display", "When its display goes to sleep"},
+    {SettingId::off_offline, SettingKind::toggle, "off_offline", "Screen off", "When offline",
+     "30 seconds after losing the computer"},
 }};
 
-bool& setting_value(SettingId id) {
+// The on/off settings (toggle rows).
+bool* toggle_value(SettingId id) {
   switch (id) {
-    case SettingId::flip: return settings.flip;
-    case SettingId::nav_tabs: return settings.nav_tabs;
-    case SettingId::nav_dots: return settings.nav_dots;
-    case SettingId::nav_hold: return settings.nav_hold;
-    case SettingId::off_idle: return settings.backlight.off_when_idle;
-    case SettingId::off_sleep: return settings.backlight.off_when_display_asleep;
-    case SettingId::off_offline: return settings.backlight.off_when_offline;
+    case SettingId::flip: return &settings.flip;
+    case SettingId::night: return &settings.brightness.dim_at_night;
+    case SettingId::nav_tabs: return &settings.nav_tabs;
+    case SettingId::nav_dots: return &settings.nav_dots;
+    case SettingId::nav_hold: return &settings.nav_hold;
+    case SettingId::off_sleep: return &settings.backlight.off_when_display_asleep;
+    case SettingId::off_offline: return &settings.backlight.off_when_offline;
+    default: return nullptr;
   }
-  return settings.flip;
 }
 
 bool hold_to_pick_enabled() { return settings.nav_hold; }
 
+// Settings without a row of their own, changed from the computer.
+constexpr const char* kSaverOffKey = "saver_off";
+constexpr const char* kNightBrightKey = "night_bright";
+constexpr const char* kNightFromKey = "night_from";
+constexpr const char* kNightToKey = "night_to";
+constexpr uint8_t kBrightnessStep = 10;
+
+uint8_t clamp_percent(int value, int low) {
+  return uint8_t(value < low ? low : value > 100 ? 100 : value);
+}
+
 void load_settings() {
   for (const SettingDef& def : kSettings) {
-    bool& value = setting_value(def.id);
-    if (prefs.isKey(def.key)) value = prefs.getBool(def.key, value);
+    if (bool* value = toggle_value(def.id)) {
+      if (prefs.isKey(def.key)) *value = prefs.getBool(def.key, *value);
+    }
   }
+  auto& b = settings.brightness;
+  b.day_percent = clamp_percent(prefs.getUChar("bright", b.day_percent), 10);
+  b.night_percent = clamp_percent(prefs.getUChar(kNightBrightKey, b.night_percent), 5);
+  b.night_from_min = prefs.getUShort(kNightFromKey, b.night_from_min) % 1440;
+  b.night_to_min = prefs.getUShort(kNightToKey, b.night_to_min) % 1440;
+  auto& l = settings.backlight;
+  l.idle = static_cast<desk::IdleMode>(prefs.getUChar("idle", uint8_t(l.idle)) % 3);
+  l.saver_off_min = prefs.getUShort(kSaverOffKey, l.saver_off_min);
 }
 DynamicJsonDocument doc(4096);
 
@@ -340,13 +366,28 @@ void read_touch(lv_indev_drv_t* driver, lv_indev_data_t* data) {
   track_press(data, !injected_now);
 }
 
+// Backlight: LEDC PWM at 20 kHz (inaudible). Brightness follows the state
+// (pages / screensaver / off) and the time of day.
+constexpr uint8_t kBacklightChannel = 0;
+constexpr uint32_t kBacklightHz = 20000;
+int applied_duty = -1;
+desk::ScreenState applied_state = desk::ScreenState::on;
+desk::LocalClock local_clock;
+void show_saver(bool show);
+
 void update_backlight() {
-  const bool on = backlight.on(millis());
-  if (backlight_known && on == backlight_applied) return;
-  // PWM breaks serial on this stack, so it's strictly on/off.
-  digitalWrite(kBacklightPin, on ? HIGH : LOW);
-  backlight_applied = on;
-  backlight_known = true;
+  const uint32_t now = millis();
+  const desk::ScreenState state = backlight.state(now);
+  if (state != applied_state || applied_duty < 0) {
+    show_saver(state == desk::ScreenState::saver);
+    applied_state = state;
+  }
+  const uint8_t percent =
+      desk::brightness_percent(state, settings.brightness, local_clock.minute_of_day(now));
+  const int duty = desk::pwm_duty(percent);
+  if (duty == applied_duty) return;
+  ledcWrite(kBacklightChannel, duty);
+  applied_duty = duty;
 }
 
 // ---- Album art -------------------------------------------------------------
@@ -655,7 +696,7 @@ void set_text_if_changed(lv_obj_t* label, const char* text) {
 
 void apply_track(JsonObjectConst track) {
   playback = desk::parse_playback(track["state"] | "");
-  backlight.set_playback(playback);
+  backlight.set_playback(playback, millis());
   const bool idle = playback == desk::Playback::idle;
   if (idle) {
     lv_obj_add_flag(music.playing_view, LV_OBJ_FLAG_HIDDEN);
@@ -701,17 +742,18 @@ void apply_volume(JsonObjectConst volume) {
 // a large redraw overlaps reception, so the next chunk is only requested once
 // the redraw that this chunk (or a preceding track) caused is done.
 // The host has one bulk message (art chunk or icon) in flight at a time.
+enum class AckKind : uint8_t { art, icon, photo };
 struct PendingAck {
   bool pending = false;
-  bool icon = false;  // qa.icon_ack instead of np.art_ack
+  AckKind kind = AckKind::art;
   uint32_t id = 0;
-  uint32_t offset = 0;  // art: chunk offset; icon: button index
+  uint32_t offset = 0;  // art, photo: chunk offset; icon: button index
   bool ok = false;
 } pending_ack;
 
-void send_art_ack(uint32_t id, uint32_t offset, bool ok) {
+void send_art_ack(uint32_t id, uint32_t offset, bool ok, AckKind kind = AckKind::art) {
   pending_ack.pending = true;
-  pending_ack.icon = false;
+  pending_ack.kind = kind;
   pending_ack.id = id;
   pending_ack.offset = offset;
   pending_ack.ok = ok;
@@ -719,7 +761,7 @@ void send_art_ack(uint32_t id, uint32_t offset, bool ok) {
 
 void send_icon_ack(uint32_t index, uint32_t id, bool ok) {
   pending_ack.pending = true;
-  pending_ack.icon = true;
+  pending_ack.kind = AckKind::icon;
   pending_ack.id = id;
   pending_ack.offset = index;
   pending_ack.ok = ok;
@@ -729,10 +771,11 @@ void flush_art_ack() {
   if (!pending_ack.pending) return;
   pending_ack.pending = false;
   StaticJsonDocument<128> out;
-  out["t"] = pending_ack.icon ? "qa.icon_ack" : "np.art_ack";
+  const bool icon = pending_ack.kind == AckKind::icon;
+  out["t"] = icon ? "qa.icon_ack" : pending_ack.kind == AckKind::photo ? "saver.photo_ack" : "np.art_ack";
   out["v"] = 1;
   out["id"] = pending_ack.id;
-  out[pending_ack.icon ? "index" : "ofs"] = pending_ack.offset;
+  out[icon ? "index" : "ofs"] = pending_ack.offset;
   out["ok"] = pending_ack.ok;
   serializeJson(out, Serial);
   Serial.write('\n');
@@ -912,7 +955,7 @@ void build_actions_page(lv_obj_t* tile) {
     lv_obj_add_flag(slot.button, LV_OBJ_FLAG_HIDDEN);
   }
   actions_empty = make_label(tile, &font_body_18, kMuted,
-                             "No quick actions yet.\nSet them up in Deskscreen on your Mac.");
+                             "No quick actions yet.\nSet them up in Deskscreen on your computer.");
   lv_obj_set_style_text_align(actions_empty, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_center(actions_empty);
 }
@@ -1340,6 +1383,8 @@ void apply_focus_command(JsonObjectConst message) {
 // ---- Settings page ---------------------------------------------------------
 struct SettingRow {
   lv_obj_t* toggle = nullptr;
+  lv_obj_t* value = nullptr;   // stepper / choice: the value shown
+  lv_obj_t* detail = nullptr;
 };
 std::array<SettingRow, kSettings.size()> setting_rows{};
 lv_obj_t* settings_status = nullptr;
@@ -1348,40 +1393,74 @@ void refresh_settings_status(bool connected) {
   if (settings_status == nullptr) return;
   lv_label_set_text_fmt(settings_status, "deskscreen %s  ·  %s",
                         kFirmwareVersion,
-                        connected ? "connected to Mac" : "Mac offline");
+                        connected ? "connected" : "computer offline");
 }
 
 void layout_pages();
 void render_nav();
 
+const char* idle_title(desk::IdleMode mode) {
+  switch (mode) {
+    case desk::IdleMode::off: return "Off";
+    case desk::IdleMode::photos: return "Photos";
+    case desk::IdleMode::clock: break;
+  }
+  return "Clock";
+}
+
 void apply_settings() {
   backlight.set_rules(settings.backlight);
   layout_pages();
   render_nav();
+  const auto& b = settings.brightness;
   for (size_t i = 0; i < kSettings.size(); ++i) {
-    lv_obj_t* toggle = setting_rows[i].toggle;
-    if (setting_value(kSettings[i].id)) {
-      lv_obj_add_state(toggle, LV_STATE_CHECKED);
-    } else {
-      lv_obj_clear_state(toggle, LV_STATE_CHECKED);
+    const SettingDef& def = kSettings[i];
+    SettingRow& row = setting_rows[i];
+    if (bool* value = toggle_value(def.id); value != nullptr && row.toggle != nullptr) {
+      if (*value) {
+        lv_obj_add_state(row.toggle, LV_STATE_CHECKED);
+      } else {
+        lv_obj_clear_state(row.toggle, LV_STATE_CHECKED);
+      }
+    }
+    if (def.id == SettingId::brightness && row.value != nullptr) {
+      lv_label_set_text_fmt(row.value, "%u%%", unsigned(b.day_percent));
+    }
+    if (def.id == SettingId::idle && row.value != nullptr) {
+      lv_label_set_text(row.value, idle_title(settings.backlight.idle));
+    }
+    if (def.id == SettingId::night && row.detail != nullptr) {
+      lv_label_set_text_fmt(row.detail, "%02u:%02u–%02u:%02u at %u%%",
+                            unsigned(b.night_from_min / 60), unsigned(b.night_from_min % 60),
+                            unsigned(b.night_to_min / 60), unsigned(b.night_to_min % 60),
+                            unsigned(b.night_percent));
     }
   }
 }
 
-// Tells the Mac (and Deskscreen.app) the current settings.
+// Tells the computer the current settings.
 void send_settings() {
-  StaticJsonDocument<192> out;
+  StaticJsonDocument<384> out;
   out["t"] = "settings";
   out["v"] = 1;
-  for (const SettingDef& def : kSettings) out[def.key] = setting_value(def.id);
+  for (const SettingDef& def : kSettings) {
+    if (bool* value = toggle_value(def.id)) out[def.key] = *value;
+  }
+  const auto& b = settings.brightness;
+  out["bright"] = b.day_percent;
+  out["idle"] = desk::idle_mode_name(settings.backlight.idle);
+  out[kSaverOffKey] = settings.backlight.saver_off_min;
+  out[kNightBrightKey] = b.night_percent;
+  out[kNightFromKey] = b.night_from_min;
+  out[kNightToKey] = b.night_to_min;
   serializeJson(out, Serial);
   Serial.write('\n');
 }
 
-void set_setting(const SettingDef& def, bool value) {
-  bool& current = setting_value(def.id);
-  if (current == value) return;
-  current = value;
+void set_toggle(const SettingDef& def, bool value) {
+  bool* current = toggle_value(def.id);
+  if (current == nullptr || *current == value) return;
+  *current = value;
   prefs.putBool(def.key, value);
   if (def.id == SettingId::flip) {
     // Every pixel moves, so redraw everything.
@@ -1390,29 +1469,114 @@ void set_setting(const SettingDef& def, bool value) {
   }
 }
 
-void on_setting_row(lv_event_t* event) {
-  if (!is_tap()) return;
-  const size_t index = reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
-  const SettingDef& def = kSettings[index];
-  set_setting(def, !setting_value(def.id));
+void set_brightness(int percent) {
+  const uint8_t value = clamp_percent(percent, 10);
+  if (value == settings.brightness.day_percent) return;
+  settings.brightness.day_percent = value;
+  prefs.putUChar("bright", value);
+}
+
+void saver_mode_changed();
+
+void set_idle_mode(desk::IdleMode mode) {
+  if (mode == settings.backlight.idle) return;
+  settings.backlight.idle = mode;
+  prefs.putUChar("idle", uint8_t(mode));
+  saver_mode_changed();
+}
+
+void settings_changed() {
   apply_settings();
   send_settings();
 }
 
-// settings.set from the Mac: only the keys present change.
+void on_setting_row(lv_event_t* event) {
+  if (!is_tap()) return;
+  const size_t index = reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
+  const SettingDef& def = kSettings[index];
+  if (def.kind == SettingKind::toggle) {
+    set_toggle(def, !*toggle_value(def.id));
+  } else if (def.id == SettingId::idle) {
+    set_idle_mode(static_cast<desk::IdleMode>((uint8_t(settings.backlight.idle) + 1) % 3));
+  }
+  settings_changed();
+}
+
+void on_brightness_step(lv_event_t* event) {
+  if (!is_tap()) return;
+  const int step = int(reinterpret_cast<intptr_t>(lv_event_get_user_data(event)));
+  // Steps land on multiples of 10.
+  const int current = settings.brightness.day_percent;
+  const int next = step > 0 ? (current / kBrightnessStep + 1) * kBrightnessStep
+                            : ((current + kBrightnessStep - 1) / kBrightnessStep - 1) * kBrightnessStep;
+  set_brightness(next);
+  settings_changed();
+}
+
+// settings.set from the computer: only the keys present change.
 void apply_settings_patch(JsonObjectConst patch) {
   for (const SettingDef& def : kSettings) {
     JsonVariantConst value = patch[def.key];
-    if (value.is<bool>()) set_setting(def, value.as<bool>());
+    if (def.kind == SettingKind::toggle && value.is<bool>()) set_toggle(def, value.as<bool>());
   }
-  apply_settings();
-  send_settings();
+  if (patch["bright"].is<int>()) set_brightness(patch["bright"].as<int>());
+  if (patch["idle"].is<const char*>()) set_idle_mode(desk::parse_idle_mode(patch["idle"]));
+  auto& b = settings.brightness;
+  if (patch[kNightBrightKey].is<int>()) {
+    b.night_percent = clamp_percent(patch[kNightBrightKey].as<int>(), 5);
+    prefs.putUChar(kNightBrightKey, b.night_percent);
+  }
+  if (patch[kNightFromKey].is<int>()) {
+    b.night_from_min = uint16_t(patch[kNightFromKey].as<int>()) % 1440;
+    prefs.putUShort(kNightFromKey, b.night_from_min);
+  }
+  if (patch[kNightToKey].is<int>()) {
+    b.night_to_min = uint16_t(patch[kNightToKey].as<int>()) % 1440;
+    prefs.putUShort(kNightToKey, b.night_to_min);
+  }
+  if (patch[kSaverOffKey].is<int>()) {
+    const int minutes = patch[kSaverOffKey].as<int>();
+    settings.backlight.saver_off_min = uint16_t(minutes < 0 ? 0 : minutes > 1440 ? 1440 : minutes);
+    prefs.putUShort(kSaverOffKey, settings.backlight.saver_off_min);
+  }
+  settings_changed();
 }
 
 lv_obj_t* open_config_row = nullptr;
 lv_obj_t* settings_list = nullptr;
 
 void on_open_config(lv_event_t*) { if (is_tap()) send_line("app.open"); }
+
+lv_obj_t* make_row(lv_obj_t* list, int height) {
+  lv_obj_t* row = make_plain(list);
+  lv_obj_set_size(row, lv_pct(100), height);
+  lv_obj_set_style_bg_color(row, lv_color_hex(kSurface), 0);
+  lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+  lv_obj_set_style_radius(row, 12, 0);
+  // Let vertical drags scroll the list and horizontal ones change page.
+  lv_obj_add_flag(row, LV_OBJ_FLAG_SCROLL_CHAIN);
+  return row;
+}
+
+void make_clickable(lv_obj_t* obj, lv_event_cb_t callback, void* user_data) {
+  lv_obj_set_style_bg_color(obj, lv_color_hex(kFaint), LV_STATE_PRESSED);
+  lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_flag(obj, LV_OBJ_FLAG_SCROLL_CHAIN);
+  lv_obj_add_event_cb(obj, callback, LV_EVENT_CLICKED, user_data);
+}
+
+lv_obj_t* make_step_button(lv_obj_t* row, const char* symbol, int step) {
+  lv_obj_t* button = make_plain(row);
+  lv_obj_set_size(button, 52, 44);
+  lv_obj_set_style_radius(button, 10, 0);
+  lv_obj_set_style_bg_color(button, lv_color_hex(kFaint), 0);
+  lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
+  make_clickable(button, on_brightness_step, reinterpret_cast<void*>(static_cast<intptr_t>(step)));
+  lv_obj_set_style_bg_color(button, lv_color_hex(kMuted), LV_STATE_PRESSED);
+  lv_obj_t* label = make_label(button, &lv_font_montserrat_20, kInk, symbol);
+  lv_obj_center(label);
+  return button;
+}
 
 void build_settings_page(lv_obj_t* tile) {
   lv_obj_t* heading = make_label(tile, &font_title_28, kInk, "Settings");
@@ -1429,56 +1593,62 @@ void build_settings_page(lv_obj_t* tile) {
   lv_obj_set_style_pad_row(list, 8, 0);
 
   for (size_t i = 0; i < kSettings.size(); ++i) {
-    if (i == 0 || strcmp(kSettings[i].group, kSettings[i - 1].group) != 0) {
-      lv_obj_t* heading = make_label(list, &font_small_14, kMuted, kSettings[i].group);
-      lv_obj_set_style_pad_top(heading, i == 0 ? 0 : 10, 0);
-      lv_obj_set_style_pad_left(heading, 4, 0);
+    const SettingDef& def = kSettings[i];
+    if (i == 0 || strcmp(def.group, kSettings[i - 1].group) != 0) {
+      lv_obj_t* group = make_label(list, &font_small_14, kMuted, def.group);
+      lv_obj_set_style_pad_top(group, i == 0 ? 0 : 10, 0);
+      lv_obj_set_style_pad_left(group, 4, 0);
     }
-    lv_obj_t* row = make_plain(list);
-    lv_obj_set_size(row, lv_pct(100), 76);
-    lv_obj_set_style_bg_color(row, lv_color_hex(kSurface), 0);
-    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(row, lv_color_hex(kFaint), LV_STATE_PRESSED);
-    lv_obj_set_style_radius(row, 12, 0);
-    lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
-    // Let vertical drags scroll the list and horizontal ones change page.
-    lv_obj_add_flag(row, LV_OBJ_FLAG_SCROLL_CHAIN);
-    lv_obj_add_event_cb(row, on_setting_row, LV_EVENT_CLICKED,
-                        reinterpret_cast<void*>(static_cast<uintptr_t>(i)));
+    SettingRow& slot = setting_rows[i];
+    lv_obj_t* row = make_row(list, 76);
+    void* index = reinterpret_cast<void*>(static_cast<uintptr_t>(i));
+    if (def.kind != SettingKind::stepper) make_clickable(row, on_setting_row, index);
 
-    lv_obj_t* title = make_label(row, &font_body_18, kInk, kSettings[i].title);
-    lv_obj_set_pos(title, 16, 12);
-    lv_obj_t* detail =
-        make_label(row, &font_small_14, kMuted, kSettings[i].detail);
-    lv_obj_set_pos(detail, 16, 42);
+    lv_obj_t* title = make_label(row, &font_body_18, kInk, def.title);
+    slot.detail = make_label(row, &font_small_14, kMuted, def.detail);
+    if (def.detail[0] == '\0' && def.id != SettingId::night) {
+      lv_obj_align(title, LV_ALIGN_LEFT_MID, 16, 0);
+    } else {
+      lv_obj_set_pos(title, 16, 12);
+      lv_obj_set_pos(slot.detail, 16, 42);
+    }
 
-    lv_obj_t* toggle = lv_switch_create(row);
-    lv_obj_set_size(toggle, 56, 30);
-    lv_obj_align(toggle, LV_ALIGN_RIGHT_MID, -16, 0);
-    lv_obj_clear_flag(toggle, LV_OBJ_FLAG_CLICKABLE);  // the row handles taps
-    lv_obj_set_style_bg_color(toggle, lv_color_hex(kFaint), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(toggle, lv_color_hex(kInk),
-                              LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_set_style_bg_color(toggle, lv_color_hex(kMuted), LV_PART_KNOB);
-    lv_obj_set_style_bg_color(toggle, lv_color_hex(kBg),
-                              LV_PART_KNOB | LV_STATE_CHECKED);
-    lv_obj_set_style_pad_all(toggle, -3, LV_PART_KNOB);
-    lv_obj_set_style_anim_time(toggle, 0, 0);
-    setting_rows[i].toggle = toggle;
+    if (def.kind == SettingKind::toggle) {
+      lv_obj_t* toggle = lv_switch_create(row);
+      lv_obj_set_size(toggle, 56, 30);
+      lv_obj_align(toggle, LV_ALIGN_RIGHT_MID, -16, 0);
+      lv_obj_clear_flag(toggle, LV_OBJ_FLAG_CLICKABLE);  // the row handles taps
+      lv_obj_set_style_bg_color(toggle, lv_color_hex(kFaint), LV_PART_MAIN);
+      lv_obj_set_style_bg_color(toggle, lv_color_hex(kInk),
+                                LV_PART_INDICATOR | LV_STATE_CHECKED);
+      lv_obj_set_style_bg_color(toggle, lv_color_hex(kMuted), LV_PART_KNOB);
+      lv_obj_set_style_bg_color(toggle, lv_color_hex(kBg),
+                                LV_PART_KNOB | LV_STATE_CHECKED);
+      lv_obj_set_style_pad_all(toggle, -3, LV_PART_KNOB);
+      lv_obj_set_style_anim_time(toggle, 0, 0);
+      slot.toggle = toggle;
+    } else if (def.kind == SettingKind::stepper) {
+      lv_obj_t* plus = make_step_button(row, LV_SYMBOL_PLUS, +1);
+      lv_obj_align(plus, LV_ALIGN_RIGHT_MID, -14, 0);
+      slot.value = make_label(row, &font_body_18, kInk, "");
+      lv_obj_set_width(slot.value, 64);
+      lv_obj_set_style_text_align(slot.value, LV_TEXT_ALIGN_CENTER, 0);
+      lv_obj_align_to(slot.value, plus, LV_ALIGN_OUT_LEFT_MID, -4, 0);
+      lv_obj_t* minus = make_step_button(row, LV_SYMBOL_MINUS, -1);
+      lv_obj_align_to(minus, slot.value, LV_ALIGN_OUT_LEFT_MID, -4, 0);
+    } else {
+      lv_obj_t* chevron = make_label(row, &lv_font_montserrat_20, kMuted, LV_SYMBOL_RIGHT);
+      lv_obj_align(chevron, LV_ALIGN_RIGHT_MID, -20, 0);
+      slot.value = make_label(row, &font_body_18, kInk, "");
+      lv_obj_align_to(slot.value, chevron, LV_ALIGN_OUT_LEFT_MID, -12, 0);
+    }
   }
 
-  open_config_row = make_plain(list);
-  lv_obj_set_size(open_config_row, lv_pct(100), 60);
-  lv_obj_set_style_bg_color(open_config_row, lv_color_hex(kSurface), 0);
-  lv_obj_set_style_bg_opa(open_config_row, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(open_config_row, lv_color_hex(kFaint), LV_STATE_PRESSED);
+  open_config_row = make_row(list, 60);
   lv_obj_set_style_opa(open_config_row, LV_OPA_40, LV_STATE_DISABLED);
-  lv_obj_set_style_radius(open_config_row, 12, 0);
-  lv_obj_add_flag(open_config_row, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_add_flag(open_config_row, LV_OBJ_FLAG_SCROLL_CHAIN);
-  lv_obj_add_event_cb(open_config_row, on_open_config, LV_EVENT_CLICKED, nullptr);
+  make_clickable(open_config_row, on_open_config, nullptr);
   lv_obj_t* open_title =
-      make_label(open_config_row, &font_body_18, kInk, "Open config on Mac");
+      make_label(open_config_row, &font_body_18, kInk, "Open Deskscreen on the computer");
   lv_obj_align(open_title, LV_ALIGN_LEFT_MID, 16, 0);
   lv_obj_t* chevron =
       make_label(open_config_row, &lv_font_montserrat_20, kMuted, LV_SYMBOL_RIGHT);
@@ -1488,6 +1658,178 @@ void build_settings_page(lv_obj_t* tile) {
   lv_obj_set_style_pad_top(settings_status, 8, 0);
   lv_obj_set_style_pad_left(settings_status, 4, 0);
   refresh_settings_status(false);
+}
+
+// ---- Screensaver -----------------------------------------------------------
+// Shown when idle: a clock, or photos the computer sends (with a small clock).
+// The first touch only dismisses it (see Backlight::touch).
+constexpr int kSaverDrift = 24;  // the clock wanders this far, against burn-in
+
+struct SaverView {
+  lv_obj_t* view = nullptr;
+  lv_obj_t* photo = nullptr;
+  lv_obj_t* clock = nullptr;  // time + suffix + date
+  lv_obj_t* time = nullptr;
+  lv_obj_t* suffix = nullptr;
+  lv_obj_t* date = nullptr;
+  int shown_minute = -2;
+  bool visible = false;
+} saver;
+
+bool clock_h24 = true;
+std::string clock_date;
+desk::ArtAssembler photo_assembler;
+std::array<uint16_t*, 2> photo_pixels{};
+std::array<lv_img_dsc_t, 2> photo_dsc{};
+int photo_front = 0;
+bool photo_shown = false;
+
+bool photos_mode() { return settings.backlight.idle == desk::IdleMode::photos; }
+
+void send_saver_state() {
+  StaticJsonDocument<96> out;
+  out["t"] = "saver";
+  out["v"] = 1;
+  out["on"] = saver.visible;
+  out["mode"] = desk::idle_mode_name(settings.backlight.idle);
+  serializeJson(out, Serial);
+  Serial.write('\n');
+}
+
+void place_saver_clock(int minute) {
+  const bool photo = photos_mode() && photo_shown;
+  lv_obj_set_style_text_font(saver.time, photo ? &font_digits_72 : &font_clock_150, 0);
+  lv_obj_set_style_text_font(saver.suffix, photo ? &font_body_18 : &font_title_28, 0);
+  lv_obj_set_style_bg_opa(saver.clock, photo ? LV_OPA_50 : LV_OPA_TRANSP, 0);
+  int dx = 0, dy = 0;
+  desk::saver_offset(minute, kSaverDrift, dx, dy);
+  if (photo) {
+    lv_obj_align(saver.clock, LV_ALIGN_BOTTOM_LEFT, 16 + (dx + kSaverDrift) / 4,
+                 -16 - (dy + kSaverDrift) / 4);
+  } else {
+    lv_obj_align(saver.clock, LV_ALIGN_CENTER, dx, dy);
+  }
+}
+
+void render_saver(bool force = false) {
+  if (!saver.visible) return;
+  const int32_t sec = local_clock.sec_of_day(millis());
+  const int minute = sec < 0 ? -1 : int(sec / 60);
+  if (!force && minute == saver.shown_minute) return;
+  saver.shown_minute = minute;
+  if (sec < 0) {
+    lv_label_set_text(saver.time, "");
+    lv_label_set_text(saver.suffix, "");
+  } else {
+    const desk::ClockText text = desk::format_clock(uint32_t(sec), clock_h24);
+    lv_label_set_text(saver.time, text.time.c_str());
+    lv_label_set_text(saver.suffix, text.suffix.c_str());
+  }
+  lv_label_set_text(saver.date, clock_date.c_str());
+  if (photos_mode() && photo_shown) {
+    lv_obj_clear_flag(saver.photo, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    lv_obj_add_flag(saver.photo, LV_OBJ_FLAG_HIDDEN);
+  }
+  place_saver_clock(minute);
+}
+
+void show_saver(bool show) {
+  if (saver.view == nullptr || show == saver.visible) return;
+  saver.visible = show;
+  if (show) {
+    lv_obj_clear_flag(saver.view, LV_OBJ_FLAG_HIDDEN);
+    render_saver(true);
+  } else {
+    lv_obj_add_flag(saver.view, LV_OBJ_FLAG_HIDDEN);
+  }
+  send_saver_state();
+}
+
+// Clock ↔ photos while it's up: redraw, and tell the computer (photos start/stop).
+void saver_mode_changed() {
+  if (!saver.visible) return;
+  render_saver(true);
+  send_saver_state();
+}
+
+void build_saver() {
+  saver.view = make_plain(lv_layer_top());
+  lv_obj_set_size(saver.view, kWidth, kHeight);
+  lv_obj_set_style_bg_color(saver.view, lv_color_hex(0x000000), 0);
+  lv_obj_set_style_bg_opa(saver.view, LV_OPA_COVER, 0);
+  lv_obj_add_flag(saver.view, LV_OBJ_FLAG_HIDDEN);
+
+  saver.photo = lv_img_create(saver.view);
+  lv_obj_center(saver.photo);
+  lv_obj_add_flag(saver.photo, LV_OBJ_FLAG_HIDDEN);
+
+  saver.clock = make_plain(saver.view);
+  lv_obj_set_size(saver.clock, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+  lv_obj_set_style_bg_color(saver.clock, lv_color_hex(0x000000), 0);
+  lv_obj_set_style_radius(saver.clock, 16, 0);
+  lv_obj_set_style_pad_all(saver.clock, 12, 0);
+  lv_obj_set_flex_flow(saver.clock, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(saver.clock, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                        LV_FLEX_ALIGN_CENTER);
+  lv_obj_t* line = make_plain(saver.clock);
+  lv_obj_set_size(line, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(line, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(line, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+  lv_obj_set_style_pad_column(line, 8, 0);
+  saver.time = make_label(line, &font_clock_150, kInk, "");
+  saver.suffix = make_label(line, &font_title_28, kMuted, "");
+  lv_obj_set_style_pad_bottom(saver.suffix, 24, 0);
+  saver.date = make_label(saver.clock, &font_body_18, kMuted, "");
+}
+
+// time: the computer's local time of day, format and date (every minute).
+void apply_time(JsonObjectConst message) {
+  local_clock.set(message["sec"] | 0u, millis());
+  clock_h24 = message["h24"] | true;
+  clock_date = message["date"] | "";
+  render_saver(true);
+}
+
+bool decode_photo(const std::vector<uint8_t>& jpeg) {
+  for (auto& buffer : photo_pixels) {
+    if (buffer == nullptr) {
+      buffer = static_cast<uint16_t*>(
+          heap_caps_malloc(kWidth * kHeight * sizeof(uint16_t), MALLOC_CAP_SPIRAM));
+      if (buffer == nullptr) return false;
+    }
+  }
+  const int back = 1 - photo_front;
+  if (!decode_jpeg(jpeg.data(), jpeg.size(), photo_pixels[back], kWidth, photo_dsc[back])) {
+    return false;
+  }
+  lv_img_set_src(saver.photo, &photo_dsc[back]);
+  lv_obj_center(saver.photo);
+  photo_front = back;
+  photo_shown = true;
+  render_saver(true);
+  return true;
+}
+
+// saver.photo: chunks of one 480×480 JPEG, acked like album art.
+void apply_photo_chunk(JsonObjectConst chunk) {
+  const uint32_t id = chunk["id"] | 0u;
+  const uint32_t offset = chunk["ofs"] | 0u;
+  const char* data = chunk["d"] | "";
+  std::vector<uint8_t> bytes;
+  if (!desk::base64_decode(data, strlen(data), bytes)) {
+    send_art_ack(id, offset, false, AckKind::photo);
+    return;
+  }
+  const auto result = photo_assembler.accept(id, chunk["len"] | 0u, offset, bytes);
+  if (result == desk::ArtAssembler::Result::rejected) {
+    send_art_ack(id, offset, false, AckKind::photo);
+    return;
+  }
+  if (result == desk::ArtAssembler::Result::complete && !decode_photo(photo_assembler.data())) {
+    send_log("photo_decode_failed");
+  }
+  send_art_ack(id, offset, true, AckKind::photo);
 }
 
 // ---- Shell -----------------------------------------------------------------
@@ -1757,6 +2099,7 @@ void apply_connection(bool connected) {
     lv_obj_add_state(open_config_row, LV_STATE_DISABLED);
   }
   refresh_settings_status(connected);
+  if (connected) send_saver_state();
 }
 
 // ---- Debug -----------------------------------------------------------------
@@ -1813,6 +2156,10 @@ void handle_line(std::string& line) {
     render_focus();
   } else if (strcmp(type, "focus.cmd") == 0) {
     apply_focus_command(message);
+  } else if (strcmp(type, "time") == 0) {
+    apply_time(message);
+  } else if (strcmp(type, "saver.photo") == 0) {
+    apply_photo_chunk(message);
   } else if (strcmp(type, "settings.set") == 0) {
     apply_settings_patch(message);
   } else if (strcmp(type, "debug.snap") == 0) {
@@ -1909,8 +2256,9 @@ void setup() {
   prefs.begin("deskscreen", false);
   load_settings();
 
-  pinMode(kBacklightPin, OUTPUT);
-  digitalWrite(kBacklightPin, LOW);
+  ledcSetup(kBacklightChannel, kBacklightHz, 8);
+  ledcAttachPin(kBacklightPin, kBacklightChannel);
+  ledcWrite(kBacklightChannel, 0);
   prepare_display();
   gfx->begin(10000000);  // 10 MHz PCLK; higher shifts the image.
   gfx->invertDisplay(false);
@@ -1944,6 +2292,7 @@ void setup() {
   lv_indev_drv_register(&input_driver);
 
   build_shell();
+  build_saver();
   build_alert();
   apply_settings();
   apply_connection(false);
@@ -1981,6 +2330,7 @@ void loop() {
     hide_alert();
   }
   update_backlight();
+  render_saver();
   lv_timer_handler();
   flush_art_ack();
   delay(2);

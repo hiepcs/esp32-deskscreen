@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,47 @@ pub struct Config {
     pub actions: Vec<QuickAction>,
     #[serde(default)]
     pub focus: Focus,
+    #[serde(default, skip_serializing_if = "Screensaver::is_default")]
+    pub screensaver: Screensaver,
+}
+
+/// The screensaver's photos (the screen's own settings choose Clock / Photos).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Screensaver {
+    /// Folder of pictures; "" = the `screensaver` folder next to config.toml.
+    pub photos_dir: String,
+    /// Seconds each photo stays up.
+    pub every_secs: u32,
+}
+
+pub const MIN_PHOTO_SECS: u32 = 10;
+
+impl Default for Screensaver {
+    fn default() -> Self {
+        Self {
+            photos_dir: String::new(),
+            every_secs: 60,
+        }
+    }
+}
+
+impl Screensaver {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The photo folder, `~/` expanded.
+    pub fn folder(&self, support_dir: &Path) -> PathBuf {
+        let dir = self.photos_dir.trim();
+        if dir.is_empty() {
+            return support_dir.join("screensaver");
+        }
+        match (dir.strip_prefix("~/"), std::env::var_os("HOME")) {
+            (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+            _ => PathBuf::from(dir),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -363,6 +404,7 @@ impl Default for Config {
                 },
             ],
             focus: Focus::default(),
+            screensaver: Screensaver::default(),
         }
     }
 }
@@ -570,6 +612,11 @@ impl Config {
         if f.choices.is_empty() || f.choices.len() > 4 || !f.choices.iter().all(|m| minutes_ok(*m))
         {
             return Err(fail("focus: 1–4 choices of 1–180 minutes".into()));
+        }
+        if !(MIN_PHOTO_SECS..=86_400).contains(&self.screensaver.every_secs) {
+            return Err(fail(format!(
+                "screensaver: photos change every {MIN_PHOTO_SECS} s to 24 h"
+            )));
         }
         if !(1..=12).contains(&f.rounds_before_long_break) {
             return Err(fail(

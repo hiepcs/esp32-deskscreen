@@ -113,6 +113,18 @@ pub enum HostMessage {
     /// Change some device settings; the device answers with `settings`.
     #[serde(rename = "settings.set")]
     SettingsSet(SettingsPatch),
+    /// The computer's local time: seconds after midnight, 24-hour clock or
+    /// not, and the date to show. Sent on `ready` and every minute.
+    #[serde(rename = "time")]
+    Time { sec: u32, h24: bool, date: String },
+    /// One chunk of a 480×480 baseline JPEG for the screensaver (like `np.art`).
+    #[serde(rename = "saver.photo")]
+    SaverPhoto {
+        id: u32,
+        len: u32,
+        ofs: u32,
+        d: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -165,7 +177,31 @@ fn yes() -> bool {
     true
 }
 
-/// Settings stored on the device (its Settings page).
+/// What the screen shows when idle (firmware 0.3+).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum IdleMode {
+    #[default]
+    Clock,
+    Photos,
+    Off,
+}
+
+fn hundred() -> u8 {
+    100
+}
+fn twenty() -> u8 {
+    20
+}
+fn ten_pm() -> u16 {
+    22 * 60
+}
+fn seven_am() -> u16 {
+    7 * 60
+}
+
+/// Settings stored on the device (its Settings page). Fields newer than the
+/// device's firmware take their defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceSettings {
     pub flip: bool,
@@ -177,9 +213,64 @@ pub struct DeviceSettings {
     pub nav_dots: bool,
     #[serde(default = "yes")]
     pub nav_hold: bool,
-    pub off_idle: bool,
     pub off_sleep: bool,
     pub off_offline: bool,
+    /// Before 0.3: idle turned the screen off (no screensaver).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_idle: Option<bool>,
+    /// 0.3+: the screensaver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle: Option<IdleMode>,
+    /// Minutes before the screensaver turns off (0 = never).
+    #[serde(default)]
+    pub saver_off: u16,
+    /// Brightness 10–100 %, and a night level between two times (minutes after midnight).
+    #[serde(default = "hundred")]
+    pub bright: u8,
+    #[serde(default = "yes")]
+    pub night: bool,
+    #[serde(default = "twenty")]
+    pub night_bright: u8,
+    #[serde(default = "ten_pm")]
+    pub night_from: u16,
+    #[serde(default = "seven_am")]
+    pub night_to: u16,
+}
+
+impl DeviceSettings {
+    /// Whether the firmware has the screensaver and brightness (0.3+).
+    pub fn has_screensaver(&self) -> bool {
+        self.idle.is_some()
+    }
+
+    pub fn idle_mode(&self) -> IdleMode {
+        match (self.idle, self.off_idle) {
+            (Some(mode), _) => mode,
+            (None, Some(false)) => IdleMode::Clock,
+            (None, _) => IdleMode::Off,
+        }
+    }
+}
+
+impl Default for DeviceSettings {
+    fn default() -> Self {
+        Self {
+            flip: false,
+            nav_tabs: true,
+            nav_dots: true,
+            nav_hold: true,
+            off_sleep: true,
+            off_offline: true,
+            off_idle: None,
+            idle: Some(IdleMode::Clock),
+            saver_off: 60,
+            bright: 100,
+            night: true,
+            night_bright: 20,
+            night_from: ten_pm(),
+            night_to: seven_am(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,6 +289,20 @@ pub struct SettingsPatch {
     pub off_sleep: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub off_offline: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle: Option<IdleMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saver_off: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bright: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub night: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub night_bright: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub night_from: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub night_to: Option<u16>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,9 +368,15 @@ pub enum DeviceMessage {
     /// Current device settings; sent after `ready` and on every change.
     #[serde(rename = "settings")]
     Settings(DeviceSettings),
-    /// The Settings page's "Open config on Mac" row.
+    /// The Settings page's "Open Deskscreen" row.
     #[serde(rename = "app.open")]
     AppOpen,
+    /// The screensaver appeared or went away.
+    #[serde(rename = "saver")]
+    Saver { on: bool, mode: IdleMode },
+    /// The device processed one `saver.photo` chunk.
+    #[serde(rename = "saver.photo_ack")]
+    SaverPhotoAck { id: u32, ofs: u32, ok: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,6 +430,8 @@ pub fn decode_device(line: &[u8]) -> DeviceEvent {
                 | "focus.event"
                 | "settings"
                 | "app.open"
+                | "saver"
+                | "saver.photo_ack"
         )
     );
     match serde_json::from_value::<DeviceMessage>(value) {
@@ -406,6 +519,23 @@ mod tests {
             panic!("{event:?}")
         };
         assert!(settings.nav_tabs && settings.nav_dots && settings.nav_hold);
+        // Before the screensaver: idle meant off, at full brightness.
+        assert!(!settings.has_screensaver());
+        assert_eq!(settings.idle_mode(), IdleMode::Off);
+        assert_eq!(settings.bright, 100);
+    }
+
+    #[test]
+    fn screensaver_settings() {
+        let event = decode_device(
+            br#"{"t":"settings","v":1,"flip":false,"off_sleep":true,"off_offline":true,"idle":"photos","bright":70,"saver_off":0}"#,
+        );
+        let DeviceEvent::Message(DeviceMessage::Settings(settings)) = event else {
+            panic!("{event:?}")
+        };
+        assert!(settings.has_screensaver());
+        assert_eq!(settings.idle_mode(), IdleMode::Photos);
+        assert_eq!((settings.bright, settings.saver_off, settings.night_from), (70, 0, 1320));
     }
 
     #[test]

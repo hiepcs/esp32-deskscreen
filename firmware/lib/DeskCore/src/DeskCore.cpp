@@ -129,16 +129,118 @@ bool Backlight::connected(uint32_t now_ms) const {
   return has_host_ && now_ms - last_host_ms_ < kOfflineAfterMs;
 }
 
+void Backlight::set_playback(Playback playback, uint32_t now_ms) {
+  if (playback == Playback::idle && playback_ != Playback::idle) idle_since_ms_ = now_ms;
+  playback_ = playback;
+}
+
+// Asleep/idle come from the host, so they only count while it's connected
+// (before the first host line, `last_host_ms_` is 0 = boot time).
+bool Backlight::idle(uint32_t now_ms) const {
+  const bool long_offline = now_ms - last_host_ms_ >= kBacklightOfflineGraceMs;
+  return playback_ == Playback::idle && !long_offline && !focus_active_;
+}
+
 bool Backlight::wants_off(uint32_t now_ms) const {
-  // Before the first host line, `last_host_ms_` is 0 = boot time.
   const bool long_offline =
       now_ms - last_host_ms_ >= kBacklightOfflineGraceMs;
-  // Asleep/idle come from the host, so they only count while it's connected.
   const bool asleep =
       rules_.off_when_display_asleep && display_asleep_ && !long_offline;
   if (focus_active_) return asleep;
-  return (rules_.off_when_offline && long_offline) || asleep ||
-         (rules_.off_when_idle && playback_ == Playback::idle && !long_offline);
+  return (rules_.off_when_offline && long_offline) || asleep;
+}
+
+ScreenState Backlight::state(uint32_t now_ms) const {
+  if (woken_ && static_cast<int32_t>(wake_until_ms_ - now_ms) > 0) return ScreenState::on;
+  if (wants_off(now_ms)) return ScreenState::off;
+  if (!idle(now_ms)) return ScreenState::on;
+  if (rules_.idle == IdleMode::off) return ScreenState::off;
+  if (rules_.saver_off_min > 0) {
+    // The screensaver's time runs from going idle or the last touch, whichever is later.
+    uint32_t since = idle_since_ms_;
+    if (woken_ && static_cast<int32_t>(wake_until_ms_ - since) > 0) since = wake_until_ms_;
+    if (now_ms - since >= uint32_t(rules_.saver_off_min) * 60000u) return ScreenState::off;
+  }
+  return ScreenState::saver;
+}
+
+IdleMode parse_idle_mode(const char* text) {
+  if (text == nullptr) return IdleMode::clock;
+  if (strcmp(text, "off") == 0) return IdleMode::off;
+  if (strcmp(text, "photos") == 0) return IdleMode::photos;
+  return IdleMode::clock;
+}
+
+const char* idle_mode_name(IdleMode mode) {
+  switch (mode) {
+    case IdleMode::off: return "off";
+    case IdleMode::photos: return "photos";
+    case IdleMode::clock: break;
+  }
+  return "clock";
+}
+
+bool in_window(uint16_t minute, uint16_t from, uint16_t to) {
+  if (from == to) return false;
+  if (from < to) return minute >= from && minute < to;
+  return minute >= from || minute < to;
+}
+
+uint8_t brightness_percent(ScreenState state, const BrightnessRules& rules, int minute_of_day) {
+  if (state == ScreenState::off) return 0;
+  const bool night = rules.dim_at_night && minute_of_day >= 0 &&
+                     in_window(uint16_t(minute_of_day), rules.night_from_min, rules.night_to_min);
+  uint8_t level = night ? rules.night_percent : rules.day_percent;
+  // At night the screensaver is dimmer still.
+  if (night && state == ScreenState::saver) level = level / 2 > 3 ? level / 2 : 3;
+  return level > 100 ? 100 : level;
+}
+
+uint8_t pwm_duty(uint8_t percent) {
+  if (percent == 0) return 0;
+  if (percent > 100) percent = 100;
+  const uint32_t duty = (uint32_t(percent) * percent * 255 + 5000) / 10000;
+  return duty == 0 ? 1 : uint8_t(duty);
+}
+
+void LocalClock::set(uint32_t sec_of_day, uint32_t now_ms) {
+  known_ = true;
+  base_sec_ = sec_of_day % 86400;
+  base_ms_ = now_ms;
+}
+
+int32_t LocalClock::sec_of_day(uint32_t now_ms) const {
+  if (!known_) return -1;
+  return int32_t((base_sec_ + (now_ms - base_ms_) / 1000) % 86400);
+}
+
+int LocalClock::minute_of_day(uint32_t now_ms) const {
+  const int32_t sec = sec_of_day(now_ms);
+  return sec < 0 ? -1 : int(sec / 60);
+}
+
+ClockText format_clock(uint32_t sec_of_day, bool h24) {
+  const uint32_t minutes = (sec_of_day % 86400) / 60;
+  uint32_t hour = minutes / 60;
+  const uint32_t minute = minutes % 60;
+  ClockText text;
+  if (!h24) {
+    text.suffix = hour < 12 ? "AM" : "PM";
+    hour %= 12;
+    if (hour == 0) hour = 12;
+  }
+  char buffer[8];
+  snprintf(buffer, sizeof(buffer), h24 ? "%02u:%02u" : "%u:%02u", unsigned(hour), unsigned(minute));
+  text.time = buffer;
+  return text;
+}
+
+void saver_offset(int minute, int range, int& dx, int& dy) {
+  // A slow walk over a 5×5 grid of positions.
+  const int steps[5] = {-2, -1, 0, 1, 2};
+  const int m = minute < 0 ? 0 : minute;
+  dx = steps[m % 5] * range / 2;
+  dy = steps[(m / 5) % 5] * range / 2;
 }
 
 void Backlight::wake(uint32_t now_ms, uint32_t ms) {
@@ -316,13 +418,8 @@ void rotate_block_180(uint16_t* pixels, size_t count) {
   }
 }
 
-bool Backlight::on(uint32_t now_ms) const {
-  if (woken_ && static_cast<int32_t>(wake_until_ms_ - now_ms) > 0) return true;
-  return !wants_off(now_ms);
-}
-
 bool Backlight::touch(uint32_t now_ms) {
-  const bool was_off = !on(now_ms);
+  const bool was_off = state(now_ms) != ScreenState::on;
   woken_ = true;
   wake_until_ms_ = now_ms + kTouchWakeMs;
   return was_off;

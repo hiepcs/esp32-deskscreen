@@ -1,7 +1,7 @@
 // Deskscreen's configuration window (Mac and Windows). All state lives in
 // Rust (src/gui.rs); this file only lays it out and forwards edits.
 
-import { Button, LineEdit, ComboBox, Switch, SpinBox, ScrollView, CheckBox, VerticalBox, HorizontalBox, GroupBox, StandardButton } from "std-widgets.slint";
+import { Button, LineEdit, ComboBox, Switch, SpinBox, Slider, ScrollView, CheckBox, VerticalBox, HorizontalBox, GroupBox, StandardButton } from "std-widgets.slint";
 import "../../assets/icons/MaterialSymbolsSubset.ttf";
 
 export struct Tile {
@@ -228,10 +228,28 @@ export component MainWindow inherits Window {
     in property <bool> nav-tabs;
     in property <bool> nav-dots;
     in property <bool> nav-hold;
-    in property <bool> off-idle;
     in property <bool> off-sleep;
     in property <bool> off-offline;
     callback set-setting(string, bool);
+    // Firmware 0.3+: brightness and the screensaver.
+    in property <bool> has-screensaver;
+    in property <int> bright: 100;
+    in property <bool> night: true;
+    in property <int> night-bright: 20;
+    in property <int> night-from: 44;   // index into half-hours
+    in property <int> night-to: 14;
+    in property <[string]> half-hours;
+    in property <int> idle-index;       // Clock, Photos, Off
+    in property <int> saver-off-index;  // into saver-off-titles
+    in property <[string]> saver-off-titles;
+    in property <string> photos-folder;
+    in property <int> photo-count;
+    in property <int> photo-every-index;
+    in property <[string]> photo-every-titles;
+    callback set-setting-int(string, int);
+    callback choose-photos-folder();
+    callback open-photos-folder();
+    callback set-photo-every(int);
 
     // ---- Status
     in property <string> version;
@@ -476,15 +494,49 @@ export component MainWindow inherits Window {
             if page == 2: ScrollView { VerticalLayout {
                 padding: 20px; spacing: 12px;
                 if !screen-connected: Caption { text: "Connect the screen to change these. They're stored on the screen itself."; }
+                if screen-connected && !has-screensaver: Text { text: "Update the screen (Status → Update screen) for brightness and the screensaver."; color: #E5A04D; wrap: word-wrap; }
                 Section { title: "Display";
-                    Row { title: "Flip screen"; Switch { enabled: screen-connected; checked: flip; toggled => { root.set-setting("flip", self.checked); } } Rectangle {} } }
+                    Row { title: "Flip screen"; Switch { enabled: screen-connected; checked: flip; toggled => { root.set-setting("flip", self.checked); } } Rectangle {} }
+                    if has-screensaver: Row { title: "Brightness";
+                        Slider { enabled: screen-connected; minimum: 10; maximum: 100; step: 5; value: bright;
+                            released(v) => { root.set-setting-int("bright", round(v)); } }
+                        Text { text: bright + "%"; vertical-alignment: center; width: 44px; } }
+                    if has-screensaver: Row { title: "Dim at night"; Switch { enabled: screen-connected; checked: night; toggled => { root.set-setting("night", self.checked); } } Rectangle {} }
+                    if has-screensaver && night: Row { title: "From";
+                        ComboBox { enabled: screen-connected; model: half-hours; current-index: night-from; selected => { root.set-setting-int("night_from", self.current-index * 30); } }
+                        Text { text: "to"; vertical-alignment: center; color: #999; }
+                        ComboBox { enabled: screen-connected; model: half-hours; current-index: night-to; selected => { root.set-setting-int("night_to", self.current-index * 30); } }
+                        Rectangle {} }
+                    if has-screensaver && night: Row { title: "Night level";
+                        Slider { enabled: screen-connected; minimum: 5; maximum: 100; step: 5; value: night-bright;
+                            released(v) => { root.set-setting-int("night_bright", round(v)); } }
+                        Text { text: night-bright + "%"; vertical-alignment: center; width: 44px; } }
+                    if has-screensaver: Caption { text: "Night uses this computer's clock; the screensaver is dimmer still at night."; } }
+                if has-screensaver: Section { title: "Screensaver";
+                    Row { title: "When idle";
+                        ComboBox { enabled: screen-connected; model: ["Clock", "Photos", "Off (screen dark)"]; current-index: idle-index;
+                            selected => { root.set-setting-int("idle", self.current-index); } }
+                        Rectangle {} }
+                    if idle-index != 2: Row { title: "Turn off after";
+                        ComboBox { enabled: screen-connected; model: saver-off-titles; current-index: saver-off-index;
+                            selected => { root.set-setting-int("saver_off_index", self.current-index); } }
+                        Rectangle {} }
+                    if idle-index == 1: Row { title: "Photos from";
+                        Text { text: photos-folder; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        Button { text: "Choose…"; clicked => { root.choose-photos-folder(); } }
+                        Button { text: "Open"; clicked => { root.open-photos-folder(); } } }
+                    if idle-index == 1: Row { title: "Change every";
+                        ComboBox { model: photo-every-titles; current-index: photo-every-index; selected => { root.set-photo-every(self.current-index); } }
+                        Text { text: photo-count == 0 ? "No pictures in the folder yet" : photo-count + " pictures"; vertical-alignment: center; color: photo-count == 0 ? #E5A04D : #999; }
+                        Rectangle {} }
+                    Caption { text: "Shown after 10 minutes with nothing playing. A tap brings back the page you were on; that tap doesn't press anything."; } }
                 Section { title: "Changing pages";
                     Row { title: "Tab bar"; Switch { enabled: screen-connected; checked: nav-tabs; toggled => { root.set-setting("nav_tabs", self.checked); } } Rectangle {} }
                     Row { title: "Tap page dots"; Switch { enabled: screen-connected; checked: nav-dots; toggled => { root.set-setting("nav_dots", self.checked); } } Rectangle {} }
                     Row { title: "Hold for picker"; Switch { enabled: screen-connected; checked: nav-hold; toggled => { root.set-setting("nav_hold", self.checked); } } Rectangle {} }
                     Caption { text: "A quick sideways flick anywhere always changes page."; } }
                 Section { title: "Turn the screen off";
-                    Row { title: "When idle"; Switch { enabled: screen-connected; checked: off-idle; toggled => { root.set-setting("off_idle", self.checked); } } Rectangle {} }
+                    if !has-screensaver: Row { title: "When idle"; Switch { enabled: screen-connected; checked: idle-index == 2; toggled => { root.set-setting("off_idle", self.checked); } } Rectangle {} }
                     Row { title: "With the display"; Switch { enabled: screen-connected; checked: off-sleep; toggled => { root.set-setting("off_sleep", self.checked); } } Rectangle {} }
                     Row { title: "When offline"; Switch { enabled: screen-connected; checked: off-offline; toggled => { root.set-setting("off_offline", self.checked); } } Rectangle {} }
                     Caption { text: "A running focus timer keeps the screen on, except when the computer's display sleeps."; } }

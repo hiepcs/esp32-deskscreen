@@ -55,12 +55,62 @@ class ArtAssembler {
   std::vector<uint8_t> data_;
 };
 
-// Which conditions turn the backlight off. All on by default.
+// What the screen shows when idle (nothing played for 10 minutes).
+enum class IdleMode : uint8_t { off, clock, photos };
+
+IdleMode parse_idle_mode(const char* text);  // unknown → clock
+const char* idle_mode_name(IdleMode mode);
+
+// Which conditions turn the backlight off.
 struct BacklightRules {
-  bool off_when_idle = true;
+  IdleMode idle = IdleMode::clock;
+  // The screensaver turns off after this many minutes (0 = never).
+  uint16_t saver_off_min = 60;
   bool off_when_display_asleep = true;
   bool off_when_offline = true;
 };
+
+enum class ScreenState : uint8_t { off, on, saver };
+
+// Brightness: a day level, and a night level between two times of day.
+struct BrightnessRules {
+  uint8_t day_percent = 100;  // 10–100
+  bool dim_at_night = true;
+  uint8_t night_percent = 20;  // 5–100
+  uint16_t night_from_min = 22 * 60;  // minutes after midnight
+  uint16_t night_to_min = 7 * 60;
+};
+
+// True if `minute` is in [from, to), wrapping past midnight.
+bool in_window(uint16_t minute, uint16_t from, uint16_t to);
+// The backlight level for `state`; `minute_of_day` < 0 = time unknown (day).
+uint8_t brightness_percent(ScreenState state, const BrightnessRules& rules, int minute_of_day);
+// 8-bit PWM duty for a perceived brightness (gamma 2), never 0 unless 0%.
+uint8_t pwm_duty(uint8_t percent);
+
+// Local time of day from the host's `time` messages, advanced with millis.
+class LocalClock {
+ public:
+  void set(uint32_t sec_of_day, uint32_t now_ms);
+  bool known() const { return known_; }
+  // -1 when unknown.
+  int32_t sec_of_day(uint32_t now_ms) const;
+  int minute_of_day(uint32_t now_ms) const;
+
+ private:
+  bool known_ = false;
+  uint32_t base_sec_ = 0;
+  uint32_t base_ms_ = 0;
+};
+
+// "21:05" (24 h) or "9:05" + "PM".
+struct ClockText {
+  std::string time;
+  std::string suffix;
+};
+ClockText format_clock(uint32_t sec_of_day, bool h24);
+// A small drift of the clock each minute (pixels, both within ±range).
+void saver_offset(int minute, int range, int& dx, int& dy);
 
 // 180° flip: maps a point between panel and logical coordinates (its own
 // inverse), and the top-left of a rectangle drawn flipped.
@@ -201,11 +251,14 @@ class Backlight {
   void wake(uint32_t now_ms, uint32_t ms);
   void host_line(uint32_t now_ms);
   void set_display_asleep(bool asleep) { display_asleep_ = asleep; }
-  void set_playback(Playback playback) { playback_ = playback; }
-  // Returns true if this touch should only wake the screen (not be acted on).
+  void set_playback(Playback playback, uint32_t now_ms);
+  // Returns true if this touch should only wake the screen (not be acted on):
+  // it was off or showing the screensaver.
   bool touch(uint32_t now_ms);
   bool connected(uint32_t now_ms) const;
-  bool on(uint32_t now_ms) const;
+  ScreenState state(uint32_t now_ms) const;
+  // Lit at all (pages or screensaver).
+  bool on(uint32_t now_ms) const { return state(now_ms) != ScreenState::off; }
 
  private:
   BacklightRules rules_;
@@ -214,9 +267,11 @@ class Backlight {
   uint32_t last_host_ms_ = 0;
   bool display_asleep_ = false;
   Playback playback_ = Playback::unknown;
+  uint32_t idle_since_ms_ = 0;
   bool woken_ = false;
   uint32_t wake_until_ms_ = 0;
   bool wants_off(uint32_t now_ms) const;
+  bool idle(uint32_t now_ms) const;
 };
 
 }  // namespace desk

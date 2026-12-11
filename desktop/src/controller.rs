@@ -689,15 +689,7 @@ mod tests {
 
     fn connected(config: Config) -> Controller {
         let mut c = Controller::new(config, "2026-12-03".into(), 0);
-        c.handle(Input::DeviceSettings(DeviceSettings {
-            flip: false,
-            nav_tabs: true,
-            nav_dots: true,
-            nav_hold: true,
-            off_idle: true,
-            off_sleep: true,
-            off_offline: true,
-        }));
+        c.handle(Input::DeviceSettings(DeviceSettings::default()));
         c
     }
 

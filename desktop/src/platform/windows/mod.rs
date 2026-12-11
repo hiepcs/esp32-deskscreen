@@ -21,6 +21,7 @@ pub use media::{AppNames, media_command, start_now_playing};
 pub use service::{install_service, set_starts_at_login, starts_at_login, uninstall_service};
 pub use system::{
     attach_console, display_asleep, display_sleep, lock_screen, notify, reveal, shell, shell_output,
+    uses_24_hour_clock,,
 };
 
 pub const SHORTCUTS_SUPPORTED: bool = false;

@@ -6,6 +6,7 @@ pub mod controller;
 pub mod effects;
 pub mod engine;
 pub mod gui;
+pub mod saver;
 pub mod hotkey;
 pub mod logging;
 pub mod mute;
