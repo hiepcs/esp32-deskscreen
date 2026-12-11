@@ -258,6 +258,8 @@ export component MainWindow inherits Window {
     in property <float> flash-progress;      // 0–1
     in property <string> flash-text;         // what's happening / the last result
     callback update-screen();
+    in property <string> app-update;          // a newer Deskscreen's version, or ""
+    callback open-app-update();
 
     // ---- Status
     in property <string> version;
@@ -301,6 +303,14 @@ export component MainWindow inherits Window {
                 height: 34px;
                 background: #5a4a1a;
                 Text { x: 12px; text: "⚠ " + message; vertical-alignment: center; color: #ffe9a8; }
+            }
+            if app-update != "": Rectangle {
+                height: 40px;
+                background: #2A6B34;
+                HorizontalLayout { padding-left: 12px; padding-right: 8px; spacing: 8px;
+                    Text { text: "Deskscreen " + app-update + " is available."; vertical-alignment: center; color: white; }
+                    Rectangle {}
+                    Button { text: "Download"; clicked => { root.open-app-update(); } } }
             }
             if update-available && !flashing: Rectangle {
                 height: 40px;

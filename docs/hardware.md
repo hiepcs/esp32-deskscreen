@@ -11,7 +11,7 @@ Board"). The serial findings below are new to deskscreen.
 | SoC | ESP32-S3 rev 0.2, 16 MB QIO flash, octal PSRAM |
 | Panel | 480×480 IPS, ST7701, 16-bit parallel RGB565 |
 | Touch | GT911 on I²C SDA 19 / SCL 45, rotated 180° (`x = 479 - x`, `y = 479 - y`) |
-| Backlight | GPIO38, on/off only (PWM breaks serial on this stack) |
+| Backlight | GPIO38, LEDC PWM at 20 kHz, 8 bit (fine with the serial setup since 0.3; an older stack lost serial with PWM) |
 | Motion sensor | None. The I²C bus (`debug.i2c`) answers only at 0x14 and 0x5D, both the GT911 |
 | USB | CH340 (`1a86:7523`), handled by macOS's built-in `AppleUSBCHCOM` driver |
 

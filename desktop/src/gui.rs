@@ -440,6 +440,7 @@ fn rand_u32() -> u32 {
 
 struct State {
     engine: Engine,
+    app_update: crate::update::Shared,
     config: Config,
     /// The last config the engine accepted.
     saved: Option<Config>,
@@ -893,6 +894,16 @@ fn refresh_status(window: &MainWindow) {
                 (false, 0.0, format!("Screen update failed: {e}"))
             }
         };
+        window.set_app_update(
+            state
+                .app_update
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .map(|a| a.version.clone())
+                .unwrap_or_default()
+                .into(),
+        );
         window.set_flashing(flashing);
         window.set_flash_progress(progress);
         window.set_flash_text(text.into());
@@ -1510,6 +1521,19 @@ fn wire(window: &MainWindow) {
         refresh_status(&window);
     });
 
+    window.on_open_app_update(|| {
+        let url = with_state(|state| {
+            state
+                .app_update
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        });
+        if let Some(available) = url {
+            os::open(&available.url);
+        }
+    });
+
     let w = window.as_weak();
     window.on_update_screen(move || {
         let confirmed = rfd::MessageDialog::new()
@@ -1639,8 +1663,9 @@ fn show_window(window: &MainWindow) {
 /// switch on the Status page turns that off for good).
 fn first_run_start_at_login() {
     let marker = os::support_dir().join(".start-at-login-set");
+    // (On Windows the installer sets it, as chosen there.)
     let installed = std::env::current_exe()
-        .is_ok_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/") || cfg!(windows));
+        .is_ok_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"));
     if installed && !marker.exists() {
         match os::set_starts_at_login(true) {
             Ok(()) => {
@@ -1770,6 +1795,7 @@ fn build_window(engine: Engine) -> Result<MainWindow, String> {
     let status = engine.status();
     let state = State {
         engine,
+        app_update: crate::update::start(),
         config: status.config.clone(),
         saved: None,
         path: Vec::new(),

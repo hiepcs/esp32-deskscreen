@@ -61,10 +61,22 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/deskscreen.exe dist/Deskscreen.exe
           Copy-Item desktop/assets/AppIcon.ico dist/Deskscreen.ico
+      - name: Installer
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path desktop/Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          & $iscc /Qp "/DVersion=$version" "/DSourceDir=$PWD\dist" packaging\windows\deskscreen.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: Deskscreen-windows
           path: dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Deskscreen-Setup
+          path: installer/Deskscreen-Setup.exe
 
   macos:
     needs: firmware
@@ -85,9 +97,14 @@ jobs:
       - run: scripts/build-mac-app.sh --universal
         env:
           DESKSCREEN_FIRMWARE_DIR: ${{ github.workspace }}/firmware-dist
-      - name: Zip
-        run: ditto -c -k --keepParent target/release/Deskscreen.app Deskscreen-macos.zip
+      - name: Zip and disk image
+        run: |
+          ditto -c -k --keepParent target/release/Deskscreen.app Deskscreen-macos.zip
+          mkdir dmg && cp -R target/release/Deskscreen.app dmg/ && ln -s /Applications dmg/Applications
+          hdiutil create -volname Deskscreen -srcfolder dmg -ov -format UDZO Deskscreen.dmg
       - uses: actions/upload-artifact@v4
         with:
           name: Deskscreen-macos
-          path: Deskscreen-macos.zip
+          path: |
+            Deskscreen-macos.zip
+            Deskscreen.dmg

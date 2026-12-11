@@ -16,6 +16,7 @@ serialport = { version = "4", default-features = false }
 unicode-normalization = "0.1"
 toml = "0.9"
 espflash = { version = "4.7", default-features = false, features = ["serialport"] }
+ureq = { version = "3", default-features = false, features = ["native-tls", "json"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [build-dependencies]

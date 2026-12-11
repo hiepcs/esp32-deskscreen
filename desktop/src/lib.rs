@@ -18,4 +18,5 @@ pub mod saver;
 pub mod serial;
 pub mod session;
 pub mod text;
+pub mod update;
 pub mod volume;

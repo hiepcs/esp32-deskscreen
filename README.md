@@ -1,6 +1,6 @@
 # deskscreen
 
-A desk display for the Mac (Windows is coming), on a Guition ESP32-S3-4848S040 (4", 480×480, touch).
+A desk display for your Mac or Windows PC, on a Guition ESP32-S3-4848S040 (4", 480×480, touch).
 The screen is a set of pages you swipe between, in this order (change it in
 `kPages` in `firmware/src/main.cpp`):
 
@@ -20,9 +20,9 @@ The screen is a set of pages you swipe between, in this order (change it in
   focus starts/resumes and another when it pauses/ends/stops (chosen in the app).
 - **Music**: what's playing on the Mac (Octave, Music, Spotify, a browser…),
   with album art, progress, previous / play-pause / next and system volume.
-- **Settings**: flip the screen 180°, choose how to change pages and which
-  conditions turn the screen off, and open the config app on the Mac. Saved on
-  the board.
+- **Settings**: brightness (and dimmer at night), flip the screen 180°, the
+  screensaver (a clock or your photos when idle), how to change pages and which
+  conditions turn the screen off. Saved on the board.
 
 **Deskscreen** (one app, in the menu bar as a 3×3 grid of dots) feeds the
 screen and configures it all: the button grid (icons, labels, colours, what
@@ -41,7 +41,33 @@ docs/       hardware notes and qualification records
 
 ## Install
 
-You need the screen (Guition ESP32-S3-4848S040) on a **data** USB cable and a Mac.
+You need the screen (Guition ESP32-S3-4848S040) on a **data** USB cable.
+
+**Mac** (Terminal):
+
+```sh
+curl -fsSL https://github.com/hiepcs/esp32-deskscreen/releases/latest/download/install.sh | bash
+```
+
+**Windows** (PowerShell):
+
+```powershell
+irm https://github.com/hiepcs/esp32-deskscreen/releases/latest/download/install.ps1 | iex
+```
+
+Or download from [Releases](https://github.com/hiepcs/esp32-deskscreen/releases):
+`Deskscreen-X.dmg` (drag to Applications, then right-click → Open the first
+time) or `Deskscreen-Setup.exe` (SmartScreen: *More info → Run anyway*; the
+builds aren't signed by Apple or Microsoft). Then **update the screen** from the
+app: Status → *Update screen* (about a minute over USB; the app also offers it
+when the screen's firmware is older). Windows may need the WCH CH341SER driver
+if the screen doesn't show up as a COM port. The app tells you when a newer
+release is out.
+
+On Windows, Shortcuts buttons aren't available (use a command: PowerShell),
+and call-app mute sends the app's shortcut without showing whether you're muted.
+
+### From source (Mac)
 
 ```sh
 git clone https://github.com/hiepcs/esp32-deskscreen.git
@@ -57,9 +83,10 @@ scripts/setup.sh
 2. **Flashes the screen** (`scripts/flash.sh`): finds its USB port by itself and
    pauses Deskscreen while flashing (it keeps the port open). About a
    minute; skipped if no screen is plugged in.
-3. **Installs Deskscreen** (`scripts/install.sh`): builds and signs
-   **Deskscreen.app**, puts it in `~/Applications`, starts it and makes it
-   start at login (switch that off on its Status page).
+3. **Installs Deskscreen** (`scripts/install.sh`): builds the firmware and
+   **Deskscreen.app** (which carries the firmware for *Update screen*), signs
+   it, puts it in `~/Applications`, starts it and makes it start at login
+   (switch that off on its Status page).
 
 Then click the dots in the menu bar (or open Deskscreen from Spotlight) to set
 up your buttons. For hotkey buttons and call-app mute, grant Accessibility
@@ -78,19 +105,45 @@ scripts/install.sh    # rebuilds and restarts Deskscreen
 
 ### Uninstalling
 
+Mac:
+
 ```sh
 scripts/uninstall.sh          # the app and its login item; keeps your configuration
 scripts/uninstall.sh --all    # also config, images, stats and logs
 ```
 
-Logs: `~/Library/Logs/deskscreen/deskscreen.log`. Configuration:
-`~/Library/Application Support/deskscreen/config.toml`.
+Windows: Settings → Apps → Deskscreen → Uninstall (keeps `%APPDATA%\deskscreen`).
+
+Logs: `~/Library/Logs/deskscreen/deskscreen.log` (Windows:
+`%APPDATA%\deskscreen\logs\deskscreen.log`). Configuration:
+`~/Library/Application Support/deskscreen/config.toml` (Windows:
+`%APPDATA%\deskscreen\config.toml`).
+
+### Making a release
+
+Bump `version` in `desktop/Cargo.toml` (and `kFirmwareVersion` in
+`firmware/src/main.cpp` if the firmware changed), commit, then:
+
+```sh
+git tag v0.3.0 && git push origin v0.3.0
+```
+
+GitHub Actions (`.github/workflows/release.yml`) builds the firmware, the Mac
+app (Apple Silicon + Intel, `.dmg` and zip) and the Windows installer, and
+publishes them with `install.sh` / `install.ps1` as a Release. Every push to
+`main` also builds them (`build.yml`); download them from the run's Artifacts.
 
 ## Behaviour
 
-- **Idle:** paused for 10 minutes (or nothing playing) → "Nothing playing".
-- **Offline:** no message from the Mac for 6 s → "offline" badge, buttons greyed out.
-- **Backlight off:** when idle, when the Mac's display sleeps, or 30 s after
+- **Idle:** paused for 10 minutes (or nothing playing) → the screensaver: a
+  big clock (moving a little each minute) or your photos with a small clock,
+  for an hour (or as set), then dark. Photos come from a folder chosen in the
+  app (`screensaver/` next to the config by default), one every minute.
+  A tap brings back the page; that tap doesn't press anything.
+- **Brightness:** 10–100 % (Settings or the app), and a night level between
+  two times (22:00–07:00 at 20 % by default, by the computer's clock).
+- **Offline:** no message from the computer for 6 s → "offline" badge, buttons greyed out.
+- **Backlight off:** when the computer's display sleeps, or 30 s after
   going offline. Each rule can be switched off in Settings. A touch wakes the
   screen for 30 s; that first touch doesn't press anything.
 - **Flip:** the board has no motion sensor (I²C scan finds only the GT911

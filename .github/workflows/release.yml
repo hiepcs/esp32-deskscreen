@@ -1,0 +1,69 @@
+# Push a tag vX.Y.Z (matching desktop/Cargo.toml) to publish a GitHub Release
+# with the Mac app, the Windows installer, the firmware and the install scripts.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag matches the app's version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/Cargo.toml | head -1)
+          firmware=$(sed -n 's/.*kFirmwareVersion = "\(.*\)".*/\1/p' firmware/src/main.cpp)
+          echo "app $version, firmware $firmware, tag ${GITHUB_REF_NAME}"
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::tag ${GITHUB_REF_NAME} != v$version"; exit 1; }
+
+  build:
+    needs: check
+    uses: ./.github/workflows/build.yml
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Assets
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          mkdir release
+          cp artifacts/Deskscreen-macos/Deskscreen-macos.zip release/
+          cp artifacts/Deskscreen-macos/Deskscreen.dmg "release/Deskscreen-$v.dmg"
+          cp artifacts/Deskscreen-Setup/Deskscreen-Setup.exe release/
+          (cd artifacts/Deskscreen-windows && zip -q ../../release/Deskscreen-windows-portable.zip *)
+          (cd artifacts/firmware && zip -q "../../release/deskscreen-firmware-$v.zip" *)
+          cp packaging/macos/install.sh packaging/windows/install.ps1 release/
+          ls -la release
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          cat > notes.md <<NOTES
+          ## Install
+
+          **Mac** (Terminal):
+          \`\`\`sh
+          curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/install.sh | bash
+          \`\`\`
+          Or open \`Deskscreen-$v.dmg\` and drag Deskscreen to Applications (then right-click → Open the first time).
+
+          **Windows** (PowerShell):
+          \`\`\`powershell
+          irm https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/install.ps1 | iex
+          \`\`\`
+          Or run \`Deskscreen-Setup.exe\` (SmartScreen: More info → Run anyway).
+
+          **The screen** updates from the app: Deskscreen → Status → Update screen.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" release/* --title "Deskscreen $v" --notes-file notes.md --generate-notes
