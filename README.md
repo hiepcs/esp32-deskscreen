@@ -218,7 +218,8 @@ fill it in and add an env; then add its image to `flash.rs` (chosen by chip),
 ```sh
 cd firmware
 pio run -e deskscreen               # Guition ESP32-S3-4848S040
-pio run -e p4-86 -e p4-86-r3        # Waveshare ESP32-P4-86-Panel (before / from chip rev 3)
+pio run -e p4-86                    # Waveshare ESP32-P4-86-Panel, chip before rev 3
+pio run -e p4-86-r3                 # … chip rev 3 (one env per command)
 ```
 
 To try a P4 build without rebuilding the app, put its
