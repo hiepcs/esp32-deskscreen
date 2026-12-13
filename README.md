@@ -189,6 +189,12 @@ To add a setting: add a row to `kSettings` (NVS key, title, detail), a field to
 
 Read `docs/hardware.md` before touching display or serial settings.
 
+Hardware is behind `firmware/include/board.h`: panel size, drawing, touch,
+backlight and the I²C probe. Each board has `include/boards/<board>.h`
+(constants) and `src/boards/<board>.cpp` (drivers), picked with
+`-DBOARD_<NAME>` in `platformio.ini`. To add a board, copy the Guition pair,
+fill it in and add an env.
+
 Fonts: Be Vietnam Pro (SIL OFL 1.1, `firmware/fonts/src/OFL.txt`), regenerate
 with `firmware/fonts/generate.sh`.
 

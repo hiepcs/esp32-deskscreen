@@ -1,19 +1,17 @@
-// deskscreen firmware: a swipeable page shell on the Guition ESP32-S3-4848S040.
-// Pages: Music (Now Playing). Protocol: protocol/README.md.
+// deskscreen firmware: a swipeable page shell for a 4" square touch screen.
+// Hardware lives behind include/board.h. Protocol: protocol/README.md.
 
 #include <array>
 #include <string>
 #include <vector>
 
 #include <Arduino.h>
-#include <Arduino_GFX_Library.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
-#include <TAMC_GT911.h>
-#include <Wire.h>
 #include <lvgl.h>
 
 #include "DeskCore.h"
+#include "board.h"
 #include "src/extra/libs/sjpg/tjpgd.h"
 
 LV_FONT_DECLARE(font_title_28);
@@ -31,15 +29,10 @@ constexpr uint32_t kBaud = 1000000;
 constexpr size_t kMaxLineBytes = 6144;
 constexpr size_t kSerialRxBuffer = 32768;
 constexpr uint8_t kRxFifoThreshold = 32;
-constexpr int kWidth = 480;
-constexpr int kHeight = 480;
-constexpr int kBacklightPin = 38;
-constexpr int kTouchSda = 19;
-constexpr int kTouchScl = 45;
+constexpr int kWidth = board::kWidth;
+constexpr int kHeight = board::kHeight;
 constexpr int kArtSize = 240;
-// Each flush ends in a cache write-back of the strip, which stalls the UART
-// interrupt; small strips keep each stall well under the FIFO slack.
-constexpr int kDrawRows = 40;
+constexpr int kDrawRows = board::kDrawRows;
 
 // ---- Colours ---------------------------------------------------------------
 constexpr uint32_t kBg = 0x101214;
@@ -52,14 +45,7 @@ constexpr uint32_t kFocusTone = 0xE5674D;
 constexpr uint32_t kBreakTone = 0x3BB38A;
 constexpr uint32_t kPos = 0x3BB38A;
 
-// ---- Hardware (settings from docs/hardware.md — do not change casually) ----
-Arduino_ESP32RGBPanel* panel_bus = new Arduino_ESP32RGBPanel(
-    39, 48, 47, 18, 17, 16, 21, 11, 12, 13, 14, 0, 8, 20, 3, 46, 9, 10, 4,
-    5, 6, 7, 15);
-std::array<uint8_t, sizeof(st7701_type1_init_operations)> init_operations{};
-Arduino_ST7701_RGBPanel* gfx = nullptr;
-TAMC_GT911 touch(kTouchSda, kTouchScl, -1, -1, kWidth, kHeight);
-
+// ---- Display and touch drivers (the hardware is in include/board.h) -------
 lv_disp_draw_buf_t draw_buffer;
 lv_disp_drv_t display_driver;
 lv_indev_drv_t input_driver;
@@ -297,24 +283,6 @@ void send_command(const char* action) { send_line("cmd", "action", action); }
 void send_log(const char* message) { send_line("log", "msg", message); }
 
 // ---- Display ---------------------------------------------------------------
-void prepare_display() {
-  for (size_t i = 0; i < init_operations.size(); ++i) {
-    init_operations[i] = st7701_type1_init_operations[i];
-  }
-  // 0xCD=0x00 (Guition type9) must be inside the init sequence.
-  for (size_t i = 0; i + 2 < init_operations.size(); ++i) {
-    if (init_operations[i] == WRITE_C8_D8 && init_operations[i + 1] == 0xCD &&
-        init_operations[i + 2] == 0x08) {
-      init_operations[i + 2] = 0x00;
-      break;
-    }
-  }
-  gfx = new Arduino_ST7701_RGBPanel(panel_bus, GFX_NOT_DEFINED, 0, false,
-                                    kWidth, kHeight, init_operations.data(),
-                                    init_operations.size(), true, 10, 8, 50,
-                                    10, 8, 20);
-}
-
 void flush_display(lv_disp_drv_t* display, const lv_area_t* area,
                    lv_color_t* colors) {
   const uint32_t w = area->x2 - area->x1 + 1;
@@ -323,11 +291,10 @@ void flush_display(lv_disp_drv_t* display, const lv_area_t* area,
   if (settings.flip) {
     // Reversing the block rotates it 180°; it then lands mirrored on screen.
     desk::rotate_block_180(pixels, w * h);
-    gfx->draw16bitRGBBitmap(desk::Flip::rect_origin(area->x2, kWidth),
-                            desk::Flip::rect_origin(area->y2, kHeight), pixels,
-                            w, h);
+    board::draw(desk::Flip::rect_origin(area->x2, kWidth),
+                desk::Flip::rect_origin(area->y2, kHeight), pixels, w, h);
   } else {
-    gfx->draw16bitRGBBitmap(area->x1, area->y1, pixels, w, h);
+    board::draw(area->x1, area->y1, pixels, w, h);
   }
   lv_disp_flush_ready(display);
 }
@@ -353,9 +320,9 @@ void read_touch_raw(lv_indev_drv_t*, lv_indev_data_t* data) {
                                           int32_t(since) / int32_t(injected.duration_ms);
     return;
   }
-  touch.read();
-  desk::Point raw{touch.points[0].x, touch.points[0].y};
-  if (!touch_debounce.feed(touch.isTouched, raw)) {
+  const board::Touch reading = board::read_touch();
+  desk::Point point{reading.x, reading.y};
+  if (!touch_debounce.feed(reading.down, point)) {
     swallowing_touch = false;
     data->state = LV_INDEV_STATE_RELEASED;
     return;
@@ -367,12 +334,9 @@ void read_touch_raw(lv_indev_drv_t*, lv_indev_data_t* data) {
     return;
   }
   data->state = LV_INDEV_STATE_PRESSED;
-  // The GT911 is mounted rotated 180° relative to the panel, so the normal
-  // orientation mirrors both axes and the flipped one uses raw coordinates.
-  const int x = raw.x;
-  const int y = raw.y;
-  data->point.x = settings.flip ? x : desk::Flip::point(x, kWidth);
-  data->point.y = settings.flip ? y : desk::Flip::point(y, kHeight);
+  // The board reports panel coordinates; the Flip setting turns them 180°.
+  data->point.x = settings.flip ? desk::Flip::point(point.x, kWidth) : point.x;
+  data->point.y = settings.flip ? desk::Flip::point(point.y, kHeight) : point.y;
 }
 
 void read_touch(lv_indev_drv_t* driver, lv_indev_data_t* data) {
@@ -382,10 +346,8 @@ void read_touch(lv_indev_drv_t* driver, lv_indev_data_t* data) {
   track_press(data, !injected_now);
 }
 
-// Backlight: LEDC PWM at 20 kHz (inaudible). Brightness follows the state
-// (pages / screensaver / off) and the time of day.
-constexpr uint8_t kBacklightChannel = 0;
-constexpr uint32_t kBacklightHz = 20000;
+// Backlight brightness follows the state (pages / screensaver / off) and the
+// time of day.
 int applied_duty = -1;
 desk::ScreenState applied_state = desk::ScreenState::on;
 desk::LocalClock local_clock;
@@ -402,7 +364,7 @@ void update_backlight() {
       desk::brightness_percent(state, settings.brightness, local_clock.minute_of_day(now));
   const int duty = desk::pwm_duty(percent);
   if (duty == applied_duty) return;
-  ledcWrite(kBacklightChannel, duty);
+  board::set_backlight_duty(duty);
   applied_duty = duty;
 }
 
@@ -2177,7 +2139,8 @@ void apply_connection(bool connected) {
 // debug.snap: stream the framebuffer back, one base64 RGB565 row per line.
 void send_snapshot() {
   lv_refr_now(nullptr);
-  const uint16_t* framebuffer = gfx->getFramebuffer();
+  const uint16_t* framebuffer = board::framebuffer();
+  if (framebuffer == nullptr) return;
   std::string line;
   line.reserve(1400);
   for (int y = 0; y < kHeight; ++y) {
@@ -2240,11 +2203,10 @@ void handle_line(std::string& line) {
   } else if (strcmp(type, "debug.touchlog") == 0) {
     touch_log = doc["on"] | false;
   } else if (strcmp(type, "debug.i2c") == 0) {
-    // Lists every address that ACKs on the touch I²C bus (SDA 19 / SCL 45).
+    // Lists every address that ACKs on the touch I²C bus.
     std::string found = "i2c";
     for (uint8_t address = 0x08; address < 0x78; ++address) {
-      Wire.beginTransmission(address);
-      if (Wire.endTransmission() == 0) {
+      if (board::i2c_probe(address)) {
         char hex[8];
         snprintf(hex, sizeof(hex), " 0x%02X", address);
         found += hex;
@@ -2329,13 +2291,7 @@ void setup() {
   prefs.begin("deskscreen", false);
   load_settings();
 
-  ledcSetup(kBacklightChannel, kBacklightHz, 8);
-  ledcAttachPin(kBacklightPin, kBacklightChannel);
-  ledcWrite(kBacklightChannel, 0);
-  prepare_display();
-  gfx->begin(10000000);  // 10 MHz PCLK; higher shifts the image.
-  gfx->invertDisplay(false);
-  gfx->fillScreen(BLACK);
+  board::begin();
 
   lv_init();
   auto* pixels = static_cast<lv_color_t*>(
@@ -2356,9 +2312,6 @@ void setup() {
   display_driver.draw_buf = &draw_buffer;
   lv_disp_drv_register(&display_driver);
 
-  Wire.begin(kTouchSda, kTouchScl);
-  touch.begin();
-  touch.setRotation(ROTATION_NORMAL);
   lv_indev_drv_init(&input_driver);
   input_driver.type = LV_INDEV_TYPE_POINTER;
   input_driver.read_cb = read_touch;

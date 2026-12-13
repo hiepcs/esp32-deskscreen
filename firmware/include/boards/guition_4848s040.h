@@ -1,0 +1,15 @@
+// Guition ESP32-S3-4848S040: 4" 480×480 ST7701 RGB panel, GT911 touch.
+// Settings in docs/hardware.md; implementation in src/boards/guition_4848s040.cpp.
+
+#pragma once
+
+namespace board {
+
+constexpr const char* kId = "guition-4848s040";
+constexpr int kWidth = 480;
+constexpr int kHeight = 480;
+// Each flush ends in a cache write-back of the strip, which stalls the UART
+// interrupt; small strips keep each stall well under the FIFO slack.
+constexpr int kDrawRows = 40;
+
+}  // namespace board
