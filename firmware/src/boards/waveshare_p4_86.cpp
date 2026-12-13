@@ -151,7 +151,9 @@ void begin_touch() {
     Wire.beginTransmission(address);
     if (Wire.endTransmission() == 0) {
       touch.begin(address);
-      touch.setRotation(ROTATION_NORMAL);
+      // The GT911 sits the same way round as the panel: use its raw
+      // coordinates (the library's ROTATION_NORMAL mirrors both axes).
+      touch.setRotation(ROTATION_INVERTED);
       touch_ok = true;
       return;
     }

@@ -28,6 +28,19 @@ pub fn bundled() -> bool {
         && !BUNDLED_VERSION.is_empty()
 }
 
+/// A firmware image dropped into `<support dir>/firmware/` replaces the
+/// bundled one (for trying a firmware build without rebuilding the app).
+fn image_override(name: &str, bundled: &'static [u8]) -> &'static [u8] {
+    let path = crate::platform::support_dir().join("firmware").join(name);
+    match std::fs::read(&path) {
+        Ok(data) if !data.is_empty() => {
+            crate::log!("screen update: using {}", path.display());
+            Box::leak(data.into_boxed_slice())
+        }
+        _ => bundled,
+    }
+}
+
 /// The images for the chip found on the screen, by chip and revision.
 fn images_for(chip: Chip, major_revision: u32) -> Result<Vec<Segment<'static>>, String> {
     let images: Vec<(u32, &'static [u8])> = match chip {
@@ -37,8 +50,8 @@ fn images_for(chip: Chip, major_revision: u32) -> Result<Vec<Segment<'static>>, 
             (0xE000, BOOT_APP0),
             (0x1_0000, APP),
         ],
-        Chip::Esp32p4 if major_revision >= 3 => vec![(0x0, P4_86_R3)],
-        Chip::Esp32p4 => vec![(0x0, P4_86)],
+        Chip::Esp32p4 if major_revision >= 3 => vec![(0x0, image_override("p4-86-r3.bin", P4_86_R3))],
+        Chip::Esp32p4 => vec![(0x0, image_override("p4-86.bin", P4_86))],
         other => return Err(format!("this screen's chip ({other}) isn't supported")),
     };
     if images.iter().any(|(_, data)| data.is_empty()) {
