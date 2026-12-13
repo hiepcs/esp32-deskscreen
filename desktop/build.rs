@@ -53,6 +53,22 @@ fn bundle_firmware() {
             println!("cargo:rerun-if-changed={}", path.display());
         }
     }
+    // Waveshare ESP32-P4-86-Panel: one merged image each for chips before
+    // revision 3 and from revision 3 (written at 0x0).
+    for (name, env, build) in [
+        ("p4-86.bin", "DESKSCREEN_FIRMWARE_P4_86", "p4-86"),
+        ("p4-86-r3.bin", "DESKSCREEN_FIRMWARE_P4_86_R3", "p4-86-r3"),
+    ] {
+        let path = std::env::var_os(env).map(PathBuf::from).unwrap_or_else(|| {
+            root.join("firmware/.pio/build")
+                .join(build)
+                .join("firmware.factory.bin")
+        });
+        let data = std::fs::read(&path).unwrap_or_default();
+        std::fs::write(out.join(name), data).unwrap();
+        println!("cargo:rerun-if-changed={}", path.display());
+        println!("cargo:rerun-if-env-changed={env}");
+    }
     let source = root.join("firmware/src/main.cpp");
     println!("cargo:rerun-if-changed={}", source.display());
     println!("cargo:rerun-if-env-changed=DESKSCREEN_FIRMWARE_DIR");
