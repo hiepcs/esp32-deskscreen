@@ -1,6 +1,7 @@
 # deskscreen
 
-A desk display for your Mac or Windows PC, on a Guition ESP32-S3-4848S040 (4", 480×480, touch).
+A desk display for your Mac or Windows PC, on a 4" square ESP32 touch screen
+(see [Supported screens](#supported-screens)).
 The screen is a set of pages you swipe between, in this order (change it in
 `kPages` in `firmware/src/main.cpp`):
 
@@ -39,9 +40,26 @@ protocol/   newline-JSON serial protocol + shared fixtures
 docs/       hardware notes and qualification records
 ```
 
+## Supported screens
+
+| Screen | Chip | Panel | USB to the computer | Status |
+| --- | --- | --- | --- | --- |
+| Guition ESP32-S3-4848S040 | ESP32-S3 | 4", 480×480, ST7701 RGB, GT911 touch | CH340 or CH343 | Supported (the original board) |
+| Waveshare ESP32-P4-86-Panel-ETH-2RO | ESP32-P4 | 4", 720×720, ST7703 MIPI-DSI, GT911 touch | CH343 | Supported (tested on a rev 1 chip) |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4B | ESP32-P4 | same main board as the ETH-2RO | CH343 | Should work, not tested |
+
+*Update screen* recognises the board from its chip and writes the matching
+firmware. ESP32-P4 chips before revision 3 and from revision 3 need
+different builds; both are included and picked by the chip's revision (rev 3
+is built but not yet tried on hardware). On the P4 panel the pages are drawn
+at 480×480 and scaled 1.5× for now.
+
+Use the USB-C port that carries data: boards with two USB-C ports have one
+for power only, and nothing shows up on the computer with that one.
+
 ## Install
 
-You need the screen (Guition ESP32-S3-4848S040) on a **data** USB cable.
+You need one of the [supported screens](#supported-screens) on a **data** USB cable.
 
 **Mac** (Terminal):
 
@@ -60,8 +78,8 @@ Or download from [Releases](https://github.com/hiepcs/esp32-deskscreen/releases)
 time) or `Deskscreen-Setup.exe` (SmartScreen: *More info → Run anyway*; the
 builds aren't signed by Apple or Microsoft). Then **update the screen** from the
 app: Status → *Update screen* (about a minute over USB; the app also offers it
-when the screen's firmware is older). Windows may need the WCH CH341SER driver
-if the screen doesn't show up as a COM port. The app tells you when a newer
+when the screen's firmware is older). Windows may need the WCH driver (CH341SER for a
+CH340, CH343SER for a CH343) if the screen doesn't show up as a COM port. The app tells you when a newer
 release is out and, with *Check for updates* on (Status page), downloads it
 in the background and offers **Restart now** (or installs it by itself while
 the computer is locked or idle, with *Install automatically*; that also updates
@@ -141,8 +159,9 @@ publishes them with `install.sh` / `install.ps1` as a Release. Every push to
 
 - **Idle:** paused for 10 minutes (or nothing playing) → the screensaver: a
   big clock (moving a little each minute) or your photos with a small clock,
-  for an hour (or as set), then dark. Photos come from a folder chosen in the
-  app (`screensaver/` next to the config by default), one every minute.
+  for an hour (or as set), then dark. Add and remove the photos on the app's
+  Screen page (they're copied into `screensaver/` next to the config), or
+  point it at a folder of yours; one every minute (or as set).
   A tap brings back the page; that tap doesn't press anything.
 - **Locked:** while the computer is locked, the screen covers its controls
   ("Computer locked") and the computer ignores presses, so nobody can use the
@@ -193,7 +212,19 @@ Hardware is behind `firmware/include/board.h`: panel size, drawing, touch,
 backlight and the I²C probe. Each board has `include/boards/<board>.h`
 (constants) and `src/boards/<board>.cpp` (drivers), picked with
 `-DBOARD_<NAME>` in `platformio.ini`. To add a board, copy the Guition pair,
-fill it in and add an env.
+fill it in and add an env; then add its image to `flash.rs` (chosen by chip),
+`build.rs` and the firmware job in `.github/workflows/build.yml`.
+
+```sh
+cd firmware
+pio run -e deskscreen               # Guition ESP32-S3-4848S040
+pio run -e p4-86                    # Waveshare ESP32-P4-86-Panel, chip before rev 3
+pio run -e p4-86-r3                 # … chip rev 3 (one env per command)
+```
+
+To try a P4 build without rebuilding the app, put its
+`.pio/build/p4-86/firmware.factory.bin` in `<support dir>/firmware/p4-86.bin`
+(or `p4-86-r3.bin`) and use *Update screen*.
 
 Fonts: Be Vietnam Pro (SIL OFL 1.1, `firmware/fonts/src/OFL.txt`), regenerate
 with `firmware/fonts/generate.sh`.

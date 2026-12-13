@@ -4,6 +4,60 @@
 import { AboutSlint, Button, LineEdit, ComboBox, Switch, SpinBox, Slider, ProgressIndicator, ScrollView, CheckBox, VerticalBox, HorizontalBox, GroupBox, StandardButton } from "std-widgets.slint";
 import "../../assets/icons/MaterialSymbolsSubset.ttf";
 
+export struct PhotoThumb {
+    name: string,
+    image: image,
+    loaded: bool,
+}
+
+// Screensaver photos as a wrapping grid of square thumbnails; the first
+// cell adds photos.
+component PhotoGrid inherits Rectangle {
+    in property <[PhotoThumb]> photos;
+    in property <bool> can-remove;
+    callback add();
+    callback remove(int);
+    property <length> cell: 96px;
+    property <length> gap: 8px;
+    property <int> cols: max(1, floor((self.width + gap) / (cell + gap)));
+    height: ceil((photos.length + 1) / cols) * (cell + gap) - gap;
+    Rectangle {
+        x: 0; y: 0; width: cell; height: cell;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: add-area.has-hover ? #ffffff80 : #ffffff33;
+        background: add-area.has-hover ? #ffffff14 : transparent;
+        VerticalLayout {
+            alignment: center; spacing: 2px;
+            Text { text: "+"; font-size: 28px; horizontal-alignment: center; color: #ddd; }
+            Text { text: "Add photos"; font-size: 11px; horizontal-alignment: center; color: #bbb; }
+        }
+        add-area := TouchArea { clicked => { root.add(); } }
+    }
+    for photo[i] in photos: Rectangle {
+        x: mod(i + 1, cols) * (cell + gap);
+        y: floor((i + 1) / cols) * (cell + gap);
+        width: cell; height: cell;
+        border-radius: 6px;
+        clip: true;
+        background: #ffffff10;
+        if photo.loaded: Image { width: parent.width; height: parent.height; source: photo.image; image-fit: cover; }
+        if !photo.loaded: Text { text: "…"; color: #888; horizontal-alignment: center; vertical-alignment: center; }
+        thumb-area := TouchArea {}
+        if thumb-area.has-hover: Rectangle {
+            y: parent.height - 20px; height: 20px; background: #000000a0;
+            Text { text: photo.name; font-size: 10px; color: #eee; overflow: elide; x: 4px; width: parent.width - 8px; vertical-alignment: center; }
+        }
+        if root.can-remove && thumb-area.has-hover: Rectangle {
+            x: parent.width - 26px; y: 4px; width: 22px; height: 22px;
+            border-radius: 11px;
+            background: remove-area.has-hover ? #E5484D : #000000b0;
+            Text { text: "×"; color: white; font-size: 15px; horizontal-alignment: center; vertical-alignment: center; }
+            remove-area := TouchArea { clicked => { root.remove(i); } }
+        }
+    }
+}
+
 export struct Tile {
     label: string,
     glyph: string,
@@ -245,11 +299,17 @@ export component MainWindow inherits Window {
     in property <[string]> saver-off-titles;
     in property <string> photos-folder;
     in property <int> photo-count;
+    in property <[PhotoThumb]> photos;
+    // The app's own photo folder (photos can be removed here); false when
+    // the user pointed it at a folder of theirs.
+    in property <bool> photos-managed;
     in property <int> photo-every-index;
     in property <[string]> photo-every-titles;
     callback set-setting-int(string, int);
     callback choose-photos-folder();
     callback open-photos-folder();
+    callback add-photos();
+    callback remove-photo(int);
     callback set-photo-every(int);
 
     // ---- Updating the screen
@@ -567,6 +627,16 @@ export component MainWindow inherits Window {
                         ComboBox { enabled: screen-connected; model: saver-off-titles; current-index: saver-off-index;
                             selected => { root.set-setting-int("saver_off_index", self.current-index); } }
                         Rectangle {} }
+                    if idle-index == 1: PhotoGrid {
+                        photos: root.photos;
+                        can-remove: root.photos-managed;
+                        add => { root.add-photos(); }
+                        remove(i) => { root.remove-photo(i); } }
+                    if idle-index == 1: Caption {
+                        text: root.photos-managed
+                            ? "Added photos are copied into Deskscreen's folder; the originals stay where they are. Any size works: each is cropped to a square."
+                            : "Photos come from your folder; added ones are copied into it. Remove photos in the folder itself (Open).";
+                    }
                     if idle-index == 1: Row { title: "Photos from";
                         Text { text: photos-folder; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                         Button { text: "Choose…"; clicked => { root.choose-photos-folder(); } }

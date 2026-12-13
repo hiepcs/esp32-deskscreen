@@ -452,6 +452,10 @@ struct State {
     icon_search: String,
     pictures: HashMap<String, Option<Image>>,
     shortcuts: Vec<String>,
+    /// The screensaver photos shown in the window, and their thumbnails
+    /// (None while loading).
+    photo_list: Vec<PathBuf>,
+    thumbs: HashMap<PathBuf, Option<Image>>,
 }
 
 impl State {
@@ -853,6 +857,78 @@ fn is_app(target: &str) -> bool {
             || !t.contains(['/', '\\']))
 }
 
+/// Thumbnail edge in pixels (cells are 96 px; 2× for high-DPI screens).
+const THUMB_SIZE: u32 = 192;
+
+/// Fills the window's photo grid from `state.photo_list`, starting thumbnail
+/// loads for the photos that have none yet.
+fn set_photo_model(window: &MainWindow, state: &mut State) {
+    let mut thumbs = Vec::with_capacity(state.photo_list.len());
+    for path in &state.photo_list {
+        let image = match state.thumbs.get(path) {
+            Some(image) => image.clone(),
+            None => {
+                state.thumbs.insert(path.clone(), None);
+                load_thumb(window, path.clone());
+                None
+            }
+        };
+        thumbs.push(PhotoThumb {
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+                .into(),
+            loaded: image.is_some(),
+            image: image.unwrap_or_default(),
+        });
+    }
+    window.set_photos(ModelRc::new(VecModel::from(thumbs)));
+}
+
+fn load_thumb(window: &MainWindow, path: PathBuf) {
+    let weak = window.as_weak();
+    std::thread::spawn(move || {
+        let thumb = os::open_image(&path).map(|image| {
+            image::DynamicImage::ImageRgba8(image)
+                .resize_to_fill(THUMB_SIZE, THUMB_SIZE, image::imageops::FilterType::Triangle)
+                .to_rgba8()
+        });
+        let pixels = thumb.map(|t| (t.width(), t.height(), t.into_raw()));
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(window) = weak.upgrade() else { return };
+            let image = pixels.map(|(w, h, raw)| {
+                Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&raw, w, h))
+            });
+            with_state(|state| {
+                // A photo that can't be read shows as an empty cell.
+                state.thumbs.insert(path, Some(image.unwrap_or_default()));
+                set_photo_model(&window, state);
+            });
+        });
+    });
+}
+
+/// Copies `source` into `folder` under a name that isn't taken yet.
+fn copy_photo_into(folder: &Path, source: &Path) -> std::io::Result<PathBuf> {
+    let stem = source
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "photo".into());
+    let ext = source
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let mut target = folder.join(format!("{stem}.{ext}"));
+    let mut n = 2;
+    while target.exists() {
+        target = folder.join(format!("{stem} {n}.{ext}"));
+        n += 1;
+    }
+    std::fs::copy(source, &target)?;
+    Ok(target)
+}
+
 fn refresh_status(window: &MainWindow) {
     let adopt = with_state(|state| {
         let status = state.engine.status();
@@ -954,7 +1030,13 @@ fn refresh_status(window: &MainWindow) {
         let screensaver = &status.config.screensaver;
         let folder = screensaver.folder(&os::support_dir());
         window.set_photos_folder(folder.display().to_string().into());
-        window.set_photo_count(crate::saver::list_photos(&folder).len() as i32);
+        let photos = crate::saver::list_photos(&folder);
+        window.set_photo_count(photos.len() as i32);
+        window.set_photos_managed(folder == os::support_dir().join("screensaver"));
+        if photos != state.photo_list {
+            state.photo_list = photos;
+            set_photo_model(window, state);
+        }
         window.set_photo_every_index(nearest(&PHOTO_EVERY, screensaver.every_secs) as i32);
         // Pick up a config edited elsewhere (by hand), unless we're mid-edit.
         let loaded = !status.config_path.as_os_str().is_empty();
@@ -1529,6 +1611,51 @@ fn wire(window: &MainWindow) {
         refresh_status(&window);
     });
 
+    let w = window.as_weak();
+    window.on_add_photos(move || {
+        let Some(window) = w.upgrade() else { return };
+        let folder = with_state(|state| state.config.screensaver.folder(&os::support_dir()));
+        let Some(files) = rfd::FileDialog::new()
+            .set_title("Add screensaver photos")
+            .add_filter("Pictures", crate::saver::PHOTO_EXTENSIONS)
+            .pick_files()
+        else {
+            return;
+        };
+        if let Err(error) = std::fs::create_dir_all(&folder) {
+            log!("screensaver: couldn't create {}: {error}", folder.display());
+            return;
+        }
+        for file in files {
+            match copy_photo_into(&folder, &file) {
+                Ok(target) => log!("screensaver: added {}", target.display()),
+                Err(error) => log!("screensaver: couldn't add {}: {error}", file.display()),
+            }
+        }
+        refresh_status(&window);
+    });
+
+    let w = window.as_weak();
+    window.on_remove_photo(move |index| {
+        let Some(window) = w.upgrade() else { return };
+        with_state(|state| {
+            // Only photos in Deskscreen's own folder (copies) are removed here.
+            let managed = os::support_dir().join("screensaver");
+            let Some(path) = state.photo_list.get(index as usize).cloned() else {
+                return;
+            };
+            if path.parent() != Some(managed.as_path()) {
+                return;
+            }
+            match std::fs::remove_file(&path) {
+                Ok(()) => log!("screensaver: removed {}", path.display()),
+                Err(error) => log!("screensaver: couldn't remove {}: {error}", path.display()),
+            }
+            state.thumbs.remove(&path);
+        });
+        refresh_status(&window);
+    });
+
     window.on_open_photos_folder(|| {
         let folder = with_state(|state| state.config.screensaver.folder(&os::support_dir()));
         let _ = std::fs::create_dir_all(&folder);
@@ -1861,6 +1988,8 @@ fn build_window(engine: Engine) -> Result<MainWindow, String> {
         message: String::new(),
         icon_search: String::new(),
         pictures: HashMap::new(),
+        photo_list: Vec::new(),
+        thumbs: HashMap::new(),
         shortcuts: if os::SHORTCUTS_SUPPORTED {
             os::shortcut_names()
         } else {

@@ -141,7 +141,7 @@ impl Photos {
     }
 }
 
-const PHOTO_EXTENSIONS: &[&str] = &[
+pub const PHOTO_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "bmp", "tif", "tiff",
 ];
 
