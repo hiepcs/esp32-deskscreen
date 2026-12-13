@@ -10,16 +10,18 @@ use crate::protocol::MAX_LINE_BYTES;
 /// 921600 is garbled by macOS's AppleUSBCHCOM driver; 1 Mbaud divides
 /// exactly on both the CH340 (12 MHz) and the ESP32-S3 UART (80 MHz).
 pub const BAUD: u32 = 1_000_000;
-const CH340_VENDOR_ID: u16 = 0x1a86;
-const CH340_PRODUCT_ID: u16 = 0x7523;
+/// WCH's vendor id. Boards ship with either bridge: CH340 (`7523`) or the
+/// newer CH343 (`55d3`, "USB-Enhanced-SERIAL CH343" on Windows).
+const WCH_VENDOR_ID: u16 = 0x1a86;
+const WCH_PRODUCT_IDS: [u16; 2] = [0x7523, 0x55d3];
 
-/// The single CH340 callout device, if exactly one is attached.
+/// The single CH340/CH343 callout device, if exactly one is attached.
 pub fn choose_port(ports: &[SerialPortInfo]) -> Result<Option<String>, Vec<String>> {
     let candidates: Vec<String> = ports
         .iter()
         .filter(|port| {
             matches!(&port.port_type, SerialPortType::UsbPort(usb)
-                if usb.vid == CH340_VENDOR_ID && usb.pid == CH340_PRODUCT_ID)
+                if usb.vid == WCH_VENDOR_ID && WCH_PRODUCT_IDS.contains(&usb.pid))
                 && (!cfg!(target_os = "macos") || port.port_name.starts_with("/dev/cu."))
         })
         .map(|port| port.port_name.clone())
@@ -33,7 +35,7 @@ pub fn choose_port(ports: &[SerialPortInfo]) -> Result<Option<String>, Vec<Strin
 
 pub fn discover() -> Result<Option<String>, String> {
     let ports = serialport::available_ports().map_err(|error| error.to_string())?;
-    choose_port(&ports).map_err(|many| format!("several CH340 devices found: {many:?}"))
+    choose_port(&ports).map_err(|many| format!("several CH340/CH343 devices found: {many:?}"))
 }
 
 /// Open the port and reset the board into its app, so it always starts from a
@@ -167,6 +169,13 @@ mod tests {
     fn picks_the_ch340_com_port() {
         let ports = vec![usb("COM1", 0x1234, 0x5678), usb("COM5", 0x1a86, 0x7523)];
         assert_eq!(choose_port(&ports), Ok(Some("COM5".into())));
+    }
+
+    #[test]
+    fn accepts_a_ch343_bridge() {
+        let name = if cfg!(target_os = "macos") { "/dev/cu.wchusbserial1" } else { "COM4" };
+        let ports = vec![usb(name, 0x1a86, 0x55d3), usb("COM1", 0x1234, 0x5678)];
+        assert_eq!(choose_port(&ports), Ok(Some(name.into())));
     }
 
     #[test]
