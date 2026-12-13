@@ -27,7 +27,33 @@ jobs:
         working-directory: firmware
       - run: pio run -e deskscreen
         working-directory: firmware
-      # Waveshare ESP32-P4-86-Panel: chips before revision 3, and from 3.
+      - name: Collect
+        run: |
+          mkdir -p dist
+          B=firmware/.pio/build/deskscreen
+          cp $B/firmware.bin $B/bootloader.bin $B/partitions.bin dist/
+          cp ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: dist/
+
+  # Waveshare ESP32-P4-86-Panel, on pioarduino. Its own job: it shares the
+  # framework-arduinoespressif32 package name with the S3 build's platform,
+  # and the two overwrite each other in one ~/.platformio.
+  firmware-p4:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-p4-${{ hashFiles('firmware/platformio.ini') }}
+      - run: pip install platformio
+      # Chips before revision 3, and from 3.
       - run: pio run -e p4-86
         working-directory: firmware
       - run: pio run -e p4-86-r3
@@ -35,26 +61,25 @@ jobs:
       - name: Collect
         run: |
           mkdir -p dist
-          B=firmware/.pio/build/deskscreen
-          cp $B/firmware.bin $B/bootloader.bin $B/partitions.bin dist/
-          cp ~/.platformio/packages/framework-arduinoespressif32@3.20014.231204/tools/partitions/boot_app0.bin dist/ 2>/dev/null \
-            || cp ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin dist/
           cp firmware/.pio/build/p4-86/firmware.factory.bin dist/p4-86.bin
           cp firmware/.pio/build/p4-86-r3/firmware.factory.bin dist/p4-86-r3.bin
-          ls -la dist
       - uses: actions/upload-artifact@v4
         with:
-          name: firmware
+          name: firmware-p4
           path: dist/
 
   windows:
-    needs: firmware
+    needs: [firmware, firmware-p4]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: firmware
+          path: firmware-dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: firmware-p4
           path: firmware-dist
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -92,13 +117,17 @@ jobs:
           path: installer/Deskscreen-Setup.exe
 
   macos:
-    needs: firmware
+    needs: [firmware, firmware-p4]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: firmware
+          path: firmware-dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: firmware-p4
           path: firmware-dist
       - uses: dtolnay/rust-toolchain@stable
         with:
