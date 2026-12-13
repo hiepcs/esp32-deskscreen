@@ -16,6 +16,8 @@
 
 #if defined(BOARD_GUITION_4848S040)
 #include "boards/guition_4848s040.h"
+#elif defined(BOARD_WAVESHARE_P4_86)
+#include "boards/waveshare_p4_86.h"
 #else
 #error "No board selected: add -DBOARD_<NAME> to build_flags (see include/board.h)"
 #endif

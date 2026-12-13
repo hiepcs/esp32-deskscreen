@@ -27,12 +27,21 @@ jobs:
         working-directory: firmware
       - run: pio run -e deskscreen
         working-directory: firmware
+      # Waveshare ESP32-P4-86-Panel: chips before revision 3, and from 3.
+      - run: pio run -e p4-86
+        working-directory: firmware
+      - run: pio run -e p4-86-r3
+        working-directory: firmware
       - name: Collect
         run: |
           mkdir -p dist
           B=firmware/.pio/build/deskscreen
           cp $B/firmware.bin $B/bootloader.bin $B/partitions.bin dist/
-          cp ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin dist/
+          cp ~/.platformio/packages/framework-arduinoespressif32@3.20014.231204/tools/partitions/boot_app0.bin dist/ 2>/dev/null \
+            || cp ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin dist/
+          cp firmware/.pio/build/p4-86/firmware.factory.bin dist/p4-86.bin
+          cp firmware/.pio/build/p4-86-r3/firmware.factory.bin dist/p4-86-r3.bin
+          ls -la dist
       - uses: actions/upload-artifact@v4
         with:
           name: firmware
@@ -52,9 +61,13 @@ jobs:
       - run: cargo test -p deskscreen
         env:
           DESKSCREEN_FIRMWARE_DIR: ${{ github.workspace }}/firmware-dist
+          DESKSCREEN_FIRMWARE_P4_86: ${{ github.workspace }}/firmware-dist/p4-86.bin
+          DESKSCREEN_FIRMWARE_P4_86_R3: ${{ github.workspace }}/firmware-dist/p4-86-r3.bin
       - run: cargo build --release -p deskscreen
         env:
           DESKSCREEN_FIRMWARE_DIR: ${{ github.workspace }}/firmware-dist
+          DESKSCREEN_FIRMWARE_P4_86: ${{ github.workspace }}/firmware-dist/p4-86.bin
+          DESKSCREEN_FIRMWARE_P4_86_R3: ${{ github.workspace }}/firmware-dist/p4-86-r3.bin
       - name: Collect
         shell: pwsh
         run: |
@@ -94,9 +107,13 @@ jobs:
       - run: cargo test -p deskscreen
         env:
           DESKSCREEN_FIRMWARE_DIR: ${{ github.workspace }}/firmware-dist
+          DESKSCREEN_FIRMWARE_P4_86: ${{ github.workspace }}/firmware-dist/p4-86.bin
+          DESKSCREEN_FIRMWARE_P4_86_R3: ${{ github.workspace }}/firmware-dist/p4-86-r3.bin
       - run: scripts/build-mac-app.sh --universal
         env:
           DESKSCREEN_FIRMWARE_DIR: ${{ github.workspace }}/firmware-dist
+          DESKSCREEN_FIRMWARE_P4_86: ${{ github.workspace }}/firmware-dist/p4-86.bin
+          DESKSCREEN_FIRMWARE_P4_86_R3: ${{ github.workspace }}/firmware-dist/p4-86-r3.bin
       - name: Zip and disk image
         run: |
           ditto -c -k --keepParent target/release/Deskscreen.app Deskscreen-macos.zip
