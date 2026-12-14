@@ -156,6 +156,8 @@ class Gesture {
   static constexpr uint32_t kHoldMs = 700;
   static constexpr int kFlickMinPx = 50;
   static constexpr uint32_t kFlickMaxMs = 800;
+  // A slower sideways drag changes page too once it covers a third of the screen.
+  static constexpr int kDragMinPx = 160;
 
   struct Events {
     bool hold = false;   // fired once, while still pressed

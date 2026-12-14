@@ -274,8 +274,9 @@ Gesture::Events Gesture::update(bool pressed, Point point, uint32_t now_ms,
       events.released = true;
       const int dx = last_.x - start_.x;
       const int dy = last_.y - start_.y;
-      if (!held_ && abs(dx) >= kFlickMinPx && abs(dx) > 2 * abs(dy) &&
-          last_ms_ - start_ms_ <= kFlickMaxMs) {
+      const bool flick = abs(dx) >= kFlickMinPx && last_ms_ - start_ms_ <= kFlickMaxMs;
+      const bool drag = abs(dx) >= kDragMinPx;
+      if (!held_ && (flick || drag) && abs(dx) > 2 * abs(dy)) {
         // Finger moving left = content moves left = next page.
         events.page_step = dx < 0 ? 1 : -1;
       }

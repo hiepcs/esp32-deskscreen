@@ -568,11 +568,44 @@ void test_short_slow_or_vertical_moves_are_not_flicks() {
   g.update(true, {260, 200}, 100, true);  // 40 px: too short
   TEST_ASSERT_EQUAL_INT(0, g.update(false, {}, 110, true).page_step);
   g.update(true, {300, 200}, 1000, true);
-  g.update(true, {200, 200}, 1900, true);  // 900 ms: too slow
+  g.update(true, {200, 200}, 1900, true);  // 900 ms and only 100 px: too slow, too short
   TEST_ASSERT_EQUAL_INT(0, g.update(false, {}, 1910, true).page_step);
   g.update(true, {300, 100}, 3000, true);
   g.update(true, {240, 300}, 3100, true);  // mostly vertical
   TEST_ASSERT_EQUAL_INT(0, g.update(false, {}, 3110, true).page_step);
+}
+
+void test_a_long_slow_drag_changes_page_too() {
+  Gesture g;
+  // 200 px over 2 s, moving from the start (so no hold).
+  g.update(true, {400, 240}, 0, true);
+  g.update(true, {380, 245}, 300, true);
+  g.update(true, {300, 250}, 1200, true);
+  g.update(true, {200, 252}, 2000, true);
+  TEST_ASSERT_EQUAL_INT(1, g.update(false, {}, 2010, true).page_step);
+  // Rightwards: the previous page.
+  g.update(true, {60, 240}, 3000, true);
+  g.update(true, {90, 240}, 3400, true);
+  g.update(true, {240, 250}, 5000, true);
+  TEST_ASSERT_EQUAL_INT(-1, g.update(false, {}, 5010, true).page_step);
+  // Slow and shorter than a third of the screen: nothing.
+  g.update(true, {400, 240}, 6000, true);
+  g.update(true, {370, 240}, 6300, true);
+  g.update(true, {250, 240}, 7500, true);
+  TEST_ASSERT_EQUAL_INT(0, g.update(false, {}, 7510, true).page_step);
+  // Long but too diagonal: nothing (e.g. scrolling a list).
+  g.update(true, {400, 100}, 8000, true);
+  g.update(true, {380, 120}, 8300, true);
+  g.update(true, {200, 220}, 9500, true);
+  TEST_ASSERT_EQUAL_INT(0, g.update(false, {}, 9510, true).page_step);
+}
+
+void test_a_hold_then_drag_doesnt_change_page() {
+  Gesture g;
+  g.update(true, {400, 240}, 0, true);
+  TEST_ASSERT_TRUE(g.update(true, {402, 240}, Gesture::kHoldMs, true).hold);
+  g.update(true, {150, 240}, 2000, true);
+  TEST_ASSERT_EQUAL_INT(0, g.update(false, {}, 2010, true).page_step);
 }
 
 void test_tap_tolerates_small_jitter_only() {
@@ -635,6 +668,8 @@ int main(int, char**) {
   RUN_TEST(test_hold_cancelled_by_real_movement_or_setting);
   RUN_TEST(test_flicks_change_page_by_direction);
   RUN_TEST(test_short_slow_or_vertical_moves_are_not_flicks);
+  RUN_TEST(test_a_long_slow_drag_changes_page_too);
+  RUN_TEST(test_a_hold_then_drag_doesnt_change_page);
   RUN_TEST(test_tap_tolerates_small_jitter_only);
   return UNITY_END();
 }

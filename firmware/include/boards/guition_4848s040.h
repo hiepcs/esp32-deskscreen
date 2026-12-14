@@ -8,9 +8,10 @@ namespace board {
 constexpr const char* kId = "guition-4848s040";
 constexpr int kWidth = 480;
 constexpr int kHeight = 480;
-// Each flush ends in a cache write-back of the strip, which stalls the UART
-// interrupt; small strips keep each stall well under the FIFO slack.
-constexpr int kDrawRows = 40;
+// A third of the screen per strip: fewer passes over the widgets per frame.
+// The UART limit is on each cache write-back, which board::draw does 40 rows
+// at a time whatever the strip size.
+constexpr int kDrawRows = 160;
 constexpr int kDrawBuffers = 1;
 // LVGL draws the strip in internal RAM (main.cpp falls back to PSRAM): PSRAM
 // is slow and shared with the RGB panel's scan-out, and the strip is copied
