@@ -2306,13 +2306,15 @@ void setup() {
   board::begin();
 
   lv_init();
-  auto* pixels = static_cast<lv_color_t*>(heap_caps_malloc(
-      kWidth * kDrawRows * sizeof(lv_color_t), board::kDrawBufferCaps));
-  lv_color_t* pixels2 = nullptr;
-  if (board::kDrawBuffers > 1) {
-    pixels2 = static_cast<lv_color_t*>(heap_caps_malloc(
-        kWidth * kDrawRows * sizeof(lv_color_t), board::kDrawBufferCaps));
-  }
+  // In the board's preferred memory, else PSRAM.
+  auto allocate_strip = [] {
+    const size_t bytes = kWidth * kDrawRows * sizeof(lv_color_t);
+    void* strip = heap_caps_malloc(bytes, board::kDrawBufferCaps);
+    if (strip == nullptr) strip = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+    return static_cast<lv_color_t*>(strip);
+  };
+  lv_color_t* pixels = allocate_strip();
+  lv_color_t* pixels2 = board::kDrawBuffers > 1 ? allocate_strip() : nullptr;
   for (auto& buffer : art_pixels) {
     buffer = static_cast<uint16_t*>(heap_caps_malloc(
         kArtSize * kArtSize * sizeof(uint16_t), MALLOC_CAP_SPIRAM));

@@ -12,9 +12,12 @@ constexpr int kHeight = 480;
 // interrupt; small strips keep each stall well under the FIFO slack.
 constexpr int kDrawRows = 40;
 constexpr int kDrawBuffers = 1;
-constexpr uint32_t kDrawBufferCaps = MALLOC_CAP_SPIRAM;
+// LVGL draws the strip in internal RAM (main.cpp falls back to PSRAM): PSRAM
+// is slow and shared with the RGB panel's scan-out, and the strip is copied
+// into the PSRAM framebuffer anyway.
+constexpr uint32_t kDrawBufferCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
 constexpr bool kAsyncDraw = false;
 constexpr bool kRoundAreas = false;
-constexpr uint32_t kRefreshMs = 30;
+constexpr uint32_t kRefreshMs = 16;
 
 }  // namespace board
