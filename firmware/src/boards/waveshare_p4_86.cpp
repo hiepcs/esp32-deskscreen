@@ -9,6 +9,7 @@
 #include <Wire.h>
 
 #include "board.h"
+#include "driver/ppa.h"
 #include "esp_lcd_mipi_dsi.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
@@ -33,7 +34,15 @@ esp_lcd_dsi_bus_handle_t dsi_bus = nullptr;
 esp_lcd_panel_io_handle_t panel_io = nullptr;
 esp_lcd_panel_handle_t panel = nullptr;
 esp_ldo_channel_handle_t phy_ldo = nullptr;
-uint16_t* scaled = nullptr;  // one strip at panel scale
+uint16_t* scaled = nullptr;  // one strip at panel scale (CPU fallback)
+uint16_t* frame = nullptr;   // the panel's framebuffer, 720×720 RGB565
+ppa_client_handle_t ppa = nullptr;
+void (*draw_done)() = nullptr;
+
+bool on_ppa_done(ppa_client_handle_t, ppa_event_data_t*, void*) {
+  if (draw_done != nullptr) draw_done();
+  return false;
+}
 TAMC_GT911 touch(kTouchSda, kTouchScl, -1, -1, kPanel, kPanel);
 bool touch_ok = false;
 
@@ -140,6 +149,22 @@ void begin_display() {
   if (esp_lcd_dpi_panel_get_frame_buffer(panel, 1, &fb) == ESP_OK && fb != nullptr) {
     memset(fb, 0, kPanel * kPanel * sizeof(uint16_t));
     esp_lcd_panel_draw_bitmap(panel, 0, 0, kPanel, kPanel, fb);
+    frame = static_cast<uint16_t*>(fb);
+  }
+
+  // Scaling goes to the PPA, straight into the framebuffer.
+  ppa_client_config_t ppa_config = {};
+  ppa_config.oper_type = PPA_OPERATION_SRM;
+  ppa_config.max_pending_trans_num = 1;
+  if (frame != nullptr && ppa_register_client(&ppa_config, &ppa) == ESP_OK) {
+    ppa_event_callbacks_t callbacks = {};
+    callbacks.on_trans_done = on_ppa_done;
+    if (ppa_client_register_event_callbacks(ppa, &callbacks) != ESP_OK) {
+      ppa_unregister_client(ppa);
+      ppa = nullptr;
+    }
+  } else {
+    ppa = nullptr;
   }
   scaled = static_cast<uint16_t*>(heap_caps_malloc(
       size_t(kPanel) * (scaled_start(kDrawRows) + 4) * sizeof(uint16_t), MALLOC_CAP_SPIRAM));
@@ -173,7 +198,18 @@ void begin() {
 
 void set_backlight_duty(int duty) { ledcWrite(kBacklightPin, 255 - duty); }
 
-void draw(int x, int y, const uint16_t* pixels, int w, int h) {
+void set_draw_done(void (*done)()) { draw_done = done; }
+
+void round_area(int& x1, int& y1, int& x2, int& y2) {
+  x1 &= ~1;
+  y1 &= ~1;
+  x2 |= 1;
+  y2 |= 1;
+}
+
+namespace {
+
+void draw_with_cpu(int x, int y, const uint16_t* pixels, int w, int h) {
   if (panel == nullptr || scaled == nullptr) return;
   const int x0 = scaled_start(x), x1 = scaled_start(x + w);
   const int y0 = scaled_start(y), y1 = scaled_start(y + h);
@@ -184,6 +220,34 @@ void draw(int x, int y, const uint16_t* pixels, int w, int h) {
     for (int dx = x0; dx < x1; ++dx) *dst++ = src_row[2 * dx / 3 - x];
   }
   esp_lcd_panel_draw_bitmap(panel, x0, y0, x1, y1, scaled);
+}
+
+}  // namespace
+
+void draw(int x, int y, const uint16_t* pixels, int w, int h) {
+  if (ppa != nullptr) {
+    ppa_srm_oper_config_t op = {};
+    op.in.buffer = pixels;
+    op.in.pic_w = w;
+    op.in.pic_h = h;
+    op.in.block_w = w;
+    op.in.block_h = h;
+    op.in.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+    op.out.buffer = frame;
+    op.out.buffer_size = kPanel * kPanel * sizeof(uint16_t);
+    op.out.pic_w = kPanel;
+    op.out.pic_h = kPanel;
+    op.out.block_offset_x = scaled_start(x);
+    op.out.block_offset_y = scaled_start(y);
+    op.out.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+    op.rotation_angle = PPA_SRM_ROTATION_ANGLE_0;
+    op.scale_x = 1.5f;
+    op.scale_y = 1.5f;
+    op.mode = PPA_TRANS_MODE_NON_BLOCKING;
+    if (ppa_do_scale_rotate_mirror(ppa, &op) == ESP_OK) return;  // on_ppa_done
+  }
+  draw_with_cpu(x, y, pixels, w, h);
+  if (draw_done != nullptr) draw_done();
 }
 
 // debug.snap expects kWidth × kHeight; the panel framebuffer is 720×720.

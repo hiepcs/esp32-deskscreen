@@ -14,6 +14,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include <esp_heap_caps.h>
+
 #if defined(BOARD_GUITION_4848S040)
 #include "boards/guition_4848s040.h"
 #elif defined(BOARD_WAVESHARE_P4_86)
@@ -29,6 +31,15 @@ namespace board {
 // constexpr const char* kId;      in the board header
 // constexpr int kWidth, kHeight;  panel size in pixels
 // constexpr int kDrawRows;        rows per LVGL draw strip
+// constexpr int kDrawBuffers;     1, or 2 so LVGL draws one strip while the
+//                                 board puts the other on the panel
+// constexpr uint32_t kDrawBufferCaps;  heap_caps for the draw buffers
+// constexpr bool kAsyncDraw;      draw() returns before the pixels are on the
+//                                 panel; the board calls the set_draw_done()
+//                                 function (maybe from an interrupt) when they
+//                                 are, and the buffer stays untouched till then
+// constexpr bool kRoundAreas;     redraw areas go through round_area()
+// constexpr uint32_t kRefreshMs;  LVGL redraw and touch read period
 
 // Backlight off, display and touch initialised, screen black.
 void begin();
@@ -38,6 +49,13 @@ void set_backlight_duty(int duty);
 
 // Copies a w×h block of RGB565 pixels to the panel at (x, y).
 void draw(int x, int y, const uint16_t* pixels, int w, int h);
+
+// With kAsyncDraw: called once each draw() has reached the panel.
+void set_draw_done(void (*done)());
+
+// With kRoundAreas: widens a redraw area (inclusive edges) to what draw()
+// handles best.
+void round_area(int& x1, int& y1, int& x2, int& y2);
 
 // The whole panel as RGB565, kWidth × kHeight, for debug.snap; nullptr if the
 // board has no readable framebuffer.

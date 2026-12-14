@@ -296,7 +296,19 @@ void flush_display(lv_disp_drv_t* display, const lv_area_t* area,
   } else {
     board::draw(area->x1, area->y1, pixels, w, h);
   }
-  lv_disp_flush_ready(display);
+  // An async board says when the strip is on the panel (board::set_draw_done).
+  if (!board::kAsyncDraw) lv_disp_flush_ready(display);
+}
+
+void draw_done() { lv_disp_flush_ready(&display_driver); }
+
+void round_area(lv_disp_drv_t*, lv_area_t* area) {
+  int x1 = area->x1, y1 = area->y1, x2 = area->x2, y2 = area->y2;
+  board::round_area(x1, y1, x2, y2);
+  area->x1 = x1;
+  area->y1 = y1;
+  area->x2 = x2;
+  area->y2 = y2;
 }
 
 void read_touch_raw(lv_indev_drv_t*, lv_indev_data_t* data) {
@@ -2294,8 +2306,13 @@ void setup() {
   board::begin();
 
   lv_init();
-  auto* pixels = static_cast<lv_color_t*>(
-      heap_caps_malloc(kWidth * kDrawRows * sizeof(lv_color_t), MALLOC_CAP_SPIRAM));
+  auto* pixels = static_cast<lv_color_t*>(heap_caps_malloc(
+      kWidth * kDrawRows * sizeof(lv_color_t), board::kDrawBufferCaps));
+  lv_color_t* pixels2 = nullptr;
+  if (board::kDrawBuffers > 1) {
+    pixels2 = static_cast<lv_color_t*>(heap_caps_malloc(
+        kWidth * kDrawRows * sizeof(lv_color_t), board::kDrawBufferCaps));
+  }
   for (auto& buffer : art_pixels) {
     buffer = static_cast<uint16_t*>(heap_caps_malloc(
         kArtSize * kArtSize * sizeof(uint16_t), MALLOC_CAP_SPIRAM));
@@ -2304,18 +2321,22 @@ void setup() {
     send_log("display_memory");
     return;
   }
-  lv_disp_draw_buf_init(&draw_buffer, pixels, nullptr, kWidth * kDrawRows);
+  lv_disp_draw_buf_init(&draw_buffer, pixels, pixels2, kWidth * kDrawRows);
   lv_disp_drv_init(&display_driver);
   display_driver.hor_res = kWidth;
   display_driver.ver_res = kHeight;
   display_driver.flush_cb = flush_display;
   display_driver.draw_buf = &draw_buffer;
-  lv_disp_drv_register(&display_driver);
+  if (board::kRoundAreas) display_driver.rounder_cb = round_area;
+  board::set_draw_done(draw_done);
+  lv_disp_t* display = lv_disp_drv_register(&display_driver);
+  lv_timer_set_period(_lv_disp_get_refr_timer(display), board::kRefreshMs);
 
   lv_indev_drv_init(&input_driver);
   input_driver.type = LV_INDEV_TYPE_POINTER;
   input_driver.read_cb = read_touch;
-  lv_indev_drv_register(&input_driver);
+  lv_indev_t* input = lv_indev_drv_register(&input_driver);
+  lv_timer_set_period(input->driver->read_timer, board::kRefreshMs);
 
   build_shell();
   build_lock_view();
