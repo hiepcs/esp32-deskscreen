@@ -24,7 +24,7 @@ LV_FONT_DECLARE(font_clock_128);
 
 namespace {
 
-constexpr const char* kFirmwareVersion = "0.4.0";
+constexpr const char* kFirmwareVersion = "0.4.2";
 constexpr uint32_t kBaud = 1000000;
 constexpr size_t kMaxLineBytes = 6144;
 constexpr size_t kSerialRxBuffer = 32768;
