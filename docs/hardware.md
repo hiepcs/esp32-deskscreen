@@ -23,7 +23,7 @@ Board"). The serial findings below are new to deskscreen.
 - PCLK 10 MHz; H timing 1/10/8/50, V timing 1/10/8/20.
 - Normal (non-subpixel) 4 bpp fonts.
 - Pinned stack: espressif32 6.5.0 (Arduino 2.0.14), Arduino_GFX 1.2.9, LVGL 8.4.0.
-- Draw strips stay 40 rows (see Serial link, 3). Since 0.4.2 LVGL draws them
+- Draw strips stay 40 rows (see Serial link, 3). Since 0.4.3 LVGL draws them
   in internal RAM (PSRAM as fallback), the firmware is built with `-O2`, and
   LVGL redraws every 16 ms, for smoother swipes. If serial errors come back
   (`uart_errors`), try these first.
