@@ -71,6 +71,9 @@ void draw(int x, int y, const uint16_t* pixels, int w, int h) {
 
 const uint16_t* framebuffer() { return gfx->getFramebuffer(); }
 
+void set_draw_done(void (*)()) {}
+void round_area(int&, int&, int&, int&) {}
+
 Touch read_touch() {
   touch.read();
   Touch reading;

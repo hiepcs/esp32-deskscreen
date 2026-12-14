@@ -11,5 +11,10 @@ constexpr int kHeight = 480;
 // Each flush ends in a cache write-back of the strip, which stalls the UART
 // interrupt; small strips keep each stall well under the FIFO slack.
 constexpr int kDrawRows = 40;
+constexpr int kDrawBuffers = 1;
+constexpr uint32_t kDrawBufferCaps = MALLOC_CAP_SPIRAM;
+constexpr bool kAsyncDraw = false;
+constexpr bool kRoundAreas = false;
+constexpr uint32_t kRefreshMs = 30;
 
 }  // namespace board
