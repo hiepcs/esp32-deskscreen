@@ -1724,7 +1724,11 @@ fn wire(window: &MainWindow) {
             ))
             .set_buttons(rfd::MessageButtons::OkCancelCustom("Update".into(), "Cancel".into()))
             .show();
-        if confirmed != rfd::MessageDialogResult::Custom("Update".into()) {
+        // macOS shows the custom labels and answers Custom("Update"); on
+        // Windows rfd falls back to a plain OK/Cancel box and answers Ok.
+        let update = matches!(confirmed, rfd::MessageDialogResult::Ok)
+            || confirmed == rfd::MessageDialogResult::Custom("Update".into());
+        if !update {
             return;
         }
         with_state(|state| state.engine.update_screen());
