@@ -27,6 +27,9 @@ Board"). The serial findings below are new to deskscreen.
   in internal RAM (PSRAM as fallback), the firmware is built with `-O2`, and
   LVGL redraws every 16 ms, for smoother swipes. If serial errors come back
   (`uart_errors`), try these first.
+- Touch: the GT911 often has no fresh sample when read, even with a finger
+  down. A release only counts after 90 ms without a sample (`TouchDebounce`,
+  timed rather than counted, so it holds at the 16 ms read period too).
 
 ## Serial link: learned the hard way
 

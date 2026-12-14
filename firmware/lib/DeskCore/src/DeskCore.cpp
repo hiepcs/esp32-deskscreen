@@ -248,21 +248,20 @@ void Backlight::wake(uint32_t now_ms, uint32_t ms) {
   wake_until_ms_ = now_ms + ms;
 }
 
-bool TouchDebounce::feed(bool touched, Point& point) {
+bool TouchDebounce::feed(bool touched, Point& point, uint32_t now_ms) {
   if (touched) {
     if (!down_) gaps_ = 0;
     down_ = true;
-    empty_ = 0;
+    last_sample_ms_ = now_ms;
     last_ = point;
     return true;
   }
-  if (down_ && ++empty_ < kReleaseReads) {
+  if (down_ && now_ms - last_sample_ms_ < kReleaseMs) {
     ++gaps_;
     point = last_;
     return true;
   }
   down_ = false;
-  empty_ = 0;
   return false;
 }
 

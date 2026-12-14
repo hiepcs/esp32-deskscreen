@@ -484,28 +484,49 @@ void test_wake_overrides_rules_for_a_while() {
 void test_debounce_bridges_short_gaps() {
   TouchDebounce debounce;
   Point p{100, 200};
-  TEST_ASSERT_TRUE(debounce.feed(true, p));
+  TEST_ASSERT_TRUE(debounce.feed(true, p, 1000));
   Point empty{0, 0};
-  TEST_ASSERT_TRUE(debounce.feed(false, empty));  // gap 1: still down
-  TEST_ASSERT_EQUAL_INT(100, empty.x);              // keeps the last point
+  TEST_ASSERT_TRUE(debounce.feed(false, empty, 1030));  // gap 1: still down
+  TEST_ASSERT_EQUAL_INT(100, empty.x);                    // keeps the last point
   Point empty2{0, 0};
-  TEST_ASSERT_TRUE(debounce.feed(false, empty2));  // gap 2
+  TEST_ASSERT_TRUE(debounce.feed(false, empty2, 1060));  // gap 2
   Point q{102, 201};
-  TEST_ASSERT_TRUE(debounce.feed(true, q));
+  TEST_ASSERT_TRUE(debounce.feed(true, q, 1080));
   TEST_ASSERT_EQUAL_UINT16(2, debounce.gaps());
 }
 
-void test_debounce_releases_after_three_empty_reads() {
+void test_debounce_releases_after_90_ms_without_a_sample() {
   TouchDebounce debounce;
   Point p{1, 1};
-  debounce.feed(true, p);
+  debounce.feed(true, p, 1000);
   Point e{};
-  TEST_ASSERT_TRUE(debounce.feed(false, e));
-  TEST_ASSERT_TRUE(debounce.feed(false, e));
-  TEST_ASSERT_FALSE(debounce.feed(false, e));
-  TEST_ASSERT_FALSE(debounce.feed(false, e));  // stays released
-  TEST_ASSERT_TRUE(debounce.feed(true, p));    // a new press resets gaps
+  TEST_ASSERT_TRUE(debounce.feed(false, e, 1030));
+  TEST_ASSERT_TRUE(debounce.feed(false, e, 1060));
+  TEST_ASSERT_TRUE(debounce.feed(false, e, 1089));
+  TEST_ASSERT_FALSE(debounce.feed(false, e, 1090));
+  TEST_ASSERT_FALSE(debounce.feed(false, e, 1120));  // stays released
+  TEST_ASSERT_TRUE(debounce.feed(true, p, 1150));    // a new press resets gaps
   TEST_ASSERT_EQUAL_UINT16(0, debounce.gaps());
+}
+
+void test_debounce_doesnt_depend_on_the_read_rate() {
+  // Read every 16 ms (the P4, and the S3 since 0.4.3): five empty reads in a
+  // row are still one press, as three were at 30 ms.
+  TouchDebounce debounce;
+  Point p{50, 50};
+  debounce.feed(true, p, 0);
+  for (uint32_t t = 16; t <= 80; t += 16) {
+    Point e{};
+    TEST_ASSERT_TRUE(debounce.feed(false, e, t));
+  }
+  TEST_ASSERT_TRUE(debounce.feed(true, p, 96));
+  TEST_ASSERT_EQUAL_UINT16(5, debounce.gaps());
+  // A 90 ms+ lift is a release whatever the rate.
+  Point e{};
+  for (uint32_t t = 112; t < 96 + TouchDebounce::kReleaseMs; t += 16) {
+    TEST_ASSERT_TRUE(debounce.feed(false, e, t));
+  }
+  TEST_ASSERT_FALSE(debounce.feed(false, e, 96 + TouchDebounce::kReleaseMs));
 }
 
 void test_hold_fires_once_despite_finger_roll() {
@@ -608,7 +629,8 @@ int main(int, char**) {
   RUN_TEST(test_running_focus_keeps_screen_on_except_display_sleep);
   RUN_TEST(test_wake_overrides_rules_for_a_while);
   RUN_TEST(test_debounce_bridges_short_gaps);
-  RUN_TEST(test_debounce_releases_after_three_empty_reads);
+  RUN_TEST(test_debounce_releases_after_90_ms_without_a_sample);
+  RUN_TEST(test_debounce_doesnt_depend_on_the_read_rate);
   RUN_TEST(test_hold_fires_once_despite_finger_roll);
   RUN_TEST(test_hold_cancelled_by_real_movement_or_setting);
   RUN_TEST(test_flicks_change_page_by_direction);

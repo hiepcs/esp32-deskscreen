@@ -131,18 +131,19 @@ struct Point {
 };
 
 // The GT911 driver reports "no touch" whenever the chip has no fresh sample
-// yet, even with a finger still down. A release only counts after this many
-// empty reads in a row; shorter gaps keep the last point.
+// yet, even with a finger still down. A release only counts after this long
+// without a sample (90 ms: three reads at the old 30 ms period), however
+// often the board reads the chip; shorter gaps keep the last point.
 class TouchDebounce {
  public:
-  static constexpr uint8_t kReleaseReads = 3;
+  static constexpr uint32_t kReleaseMs = 90;
   // Returns whether the touch is down; updates `point` to the one to report.
-  bool feed(bool touched, Point& point);
+  bool feed(bool touched, Point& point, uint32_t now_ms);
   uint16_t gaps() const { return gaps_; }  // bridged empty reads this press
 
  private:
   bool down_ = false;
-  uint8_t empty_ = 0;
+  uint32_t last_sample_ms_ = 0;
   uint16_t gaps_ = 0;
   Point last_;
 };

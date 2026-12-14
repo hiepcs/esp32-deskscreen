@@ -24,7 +24,7 @@ LV_FONT_DECLARE(font_clock_128);
 
 namespace {
 
-constexpr const char* kFirmwareVersion = "0.4.2";
+constexpr const char* kFirmwareVersion = "0.4.3";
 constexpr uint32_t kBaud = 1000000;
 constexpr size_t kMaxLineBytes = 6144;
 constexpr size_t kSerialRxBuffer = 32768;
@@ -334,7 +334,7 @@ void read_touch_raw(lv_indev_drv_t*, lv_indev_data_t* data) {
   }
   const board::Touch reading = board::read_touch();
   desk::Point point{reading.x, reading.y};
-  if (!touch_debounce.feed(reading.down, point)) {
+  if (!touch_debounce.feed(reading.down, point, millis())) {
     swallowing_touch = false;
     data->state = LV_INDEV_STATE_RELEASED;
     return;
