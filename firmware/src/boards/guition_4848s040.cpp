@@ -4,8 +4,10 @@
 #if defined(BOARD_GUITION_4848S040)
 
 #include <array>
+#include <cstring>
 
 #include <Arduino.h>
+#include <esp32s3/rom/cache.h>
 #include <Arduino_GFX_Library.h>
 #include <TAMC_GT911.h>
 #include <Wire.h>
@@ -65,8 +67,26 @@ void begin() {
 
 void set_backlight_duty(int duty) { ledcWrite(kBacklightChannel, duty); }
 
+// Copies a strip into the PSRAM framebuffer. Arduino_GFX's
+// draw16bitRGBBitmap copies one pixel at a time; memcpy moves words, which
+// cut a full-screen redraw's copy from ~17 ms to a few. LVGL's areas are
+// always on screen, so there's no clipping to do.
 void draw(int x, int y, const uint16_t* pixels, int w, int h) {
-  gfx->draw16bitRGBBitmap(x, y, const_cast<uint16_t*>(pixels), w, h);
+  uint16_t* framebuffer = gfx->getFramebuffer();
+  uint16_t* row = framebuffer + y * kWidth + x;
+  if (x == 0 && w == kWidth) {
+    memcpy(row, pixels, size_t(w) * h * sizeof(uint16_t));
+  } else {
+    for (int j = 0; j < h; ++j) {
+      memcpy(row + j * kWidth, pixels + j * w, size_t(w) * sizeof(uint16_t));
+    }
+  }
+  // The panel scans the framebuffer out of PSRAM: push the new rows past the
+  // cache, 40 rows at a time (a long write-back stalls the UART interrupt).
+  for (int done = 0; done < h; done += 40) {
+    const int rows = h - done < 40 ? h - done : 40;
+    Cache_WriteBack_Addr(uint32_t(framebuffer + (y + done) * kWidth), kWidth * rows * sizeof(uint16_t));
+  }
 }
 
 const uint16_t* framebuffer() { return gfx->getFramebuffer(); }

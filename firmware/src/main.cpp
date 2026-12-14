@@ -24,7 +24,7 @@ LV_FONT_DECLARE(font_clock_128);
 
 namespace {
 
-constexpr const char* kFirmwareVersion = "0.4.2";
+constexpr const char* kFirmwareVersion = "0.4.3";
 constexpr uint32_t kBaud = 1000000;
 constexpr size_t kMaxLineBytes = 6144;
 constexpr size_t kSerialRxBuffer = 32768;
@@ -334,7 +334,7 @@ void read_touch_raw(lv_indev_drv_t*, lv_indev_data_t* data) {
   }
   const board::Touch reading = board::read_touch();
   desk::Point point{reading.x, reading.y};
-  if (!touch_debounce.feed(reading.down, point)) {
+  if (!touch_debounce.feed(reading.down, point, millis())) {
     swallowing_touch = false;
     data->state = LV_INDEV_STATE_RELEASED;
     return;
@@ -2306,13 +2306,15 @@ void setup() {
   board::begin();
 
   lv_init();
-  auto* pixels = static_cast<lv_color_t*>(heap_caps_malloc(
-      kWidth * kDrawRows * sizeof(lv_color_t), board::kDrawBufferCaps));
-  lv_color_t* pixels2 = nullptr;
-  if (board::kDrawBuffers > 1) {
-    pixels2 = static_cast<lv_color_t*>(heap_caps_malloc(
-        kWidth * kDrawRows * sizeof(lv_color_t), board::kDrawBufferCaps));
-  }
+  // In the board's preferred memory, else PSRAM.
+  auto allocate_strip = [] {
+    const size_t bytes = kWidth * kDrawRows * sizeof(lv_color_t);
+    void* strip = heap_caps_malloc(bytes, board::kDrawBufferCaps);
+    if (strip == nullptr) strip = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+    return static_cast<lv_color_t*>(strip);
+  };
+  lv_color_t* pixels = allocate_strip();
+  lv_color_t* pixels2 = board::kDrawBuffers > 1 ? allocate_strip() : nullptr;
   for (auto& buffer : art_pixels) {
     buffer = static_cast<uint16_t*>(heap_caps_malloc(
         kArtSize * kArtSize * sizeof(uint16_t), MALLOC_CAP_SPIRAM));

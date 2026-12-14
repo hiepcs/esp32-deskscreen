@@ -23,6 +23,18 @@ Board"). The serial findings below are new to deskscreen.
 - PCLK 10 MHz; H timing 1/10/8/50, V timing 1/10/8/20.
 - Normal (non-subpixel) 4 bpp fonts.
 - Pinned stack: espressif32 6.5.0 (Arduino 2.0.14), Arduino_GFX 1.2.9, LVGL 8.4.0.
+- Swipes (0.4.3): LVGL draws 160-row strips in internal RAM (PSRAM as
+  fallback); `board::draw` copies them into the PSRAM framebuffer with
+  `memcpy` (Arduino_GFX copies a pixel at a time) and writes the cache back
+  40 rows at a time, which is what keeps the UART safe (see Serial link, 3);
+  `-O2`; LVGL redraws every 16 ms. Measured over 8 page swipes: 81 → 130
+  frames, 64 → 33 ms per full-screen frame (about 15 → 30 fps), of which
+  ~14 ms is the copy into PSRAM (bandwidth-bound) and ~19 ms drawing.
+  LVGL's own heap in internal RAM made no difference, so it stays in PSRAM.
+  If serial errors come back (`uart_errors`), try smaller strips first.
+- Touch: the GT911 often has no fresh sample when read, even with a finger
+  down. A release only counts after 90 ms without a sample (`TouchDebounce`,
+  timed rather than counted, so it holds at the 16 ms read period too).
 
 ## Serial link: learned the hard way
 

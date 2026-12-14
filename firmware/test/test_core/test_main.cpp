@@ -484,28 +484,49 @@ void test_wake_overrides_rules_for_a_while() {
 void test_debounce_bridges_short_gaps() {
   TouchDebounce debounce;
   Point p{100, 200};
-  TEST_ASSERT_TRUE(debounce.feed(true, p));
+  TEST_ASSERT_TRUE(debounce.feed(true, p, 1000));
   Point empty{0, 0};
-  TEST_ASSERT_TRUE(debounce.feed(false, empty));  // gap 1: still down
-  TEST_ASSERT_EQUAL_INT(100, empty.x);              // keeps the last point
+  TEST_ASSERT_TRUE(debounce.feed(false, empty, 1030));  // gap 1: still down
+  TEST_ASSERT_EQUAL_INT(100, empty.x);                    // keeps the last point
   Point empty2{0, 0};
-  TEST_ASSERT_TRUE(debounce.feed(false, empty2));  // gap 2
+  TEST_ASSERT_TRUE(debounce.feed(false, empty2, 1060));  // gap 2
   Point q{102, 201};
-  TEST_ASSERT_TRUE(debounce.feed(true, q));
+  TEST_ASSERT_TRUE(debounce.feed(true, q, 1080));
   TEST_ASSERT_EQUAL_UINT16(2, debounce.gaps());
 }
 
-void test_debounce_releases_after_three_empty_reads() {
+void test_debounce_releases_after_90_ms_without_a_sample() {
   TouchDebounce debounce;
   Point p{1, 1};
-  debounce.feed(true, p);
+  debounce.feed(true, p, 1000);
   Point e{};
-  TEST_ASSERT_TRUE(debounce.feed(false, e));
-  TEST_ASSERT_TRUE(debounce.feed(false, e));
-  TEST_ASSERT_FALSE(debounce.feed(false, e));
-  TEST_ASSERT_FALSE(debounce.feed(false, e));  // stays released
-  TEST_ASSERT_TRUE(debounce.feed(true, p));    // a new press resets gaps
+  TEST_ASSERT_TRUE(debounce.feed(false, e, 1030));
+  TEST_ASSERT_TRUE(debounce.feed(false, e, 1060));
+  TEST_ASSERT_TRUE(debounce.feed(false, e, 1089));
+  TEST_ASSERT_FALSE(debounce.feed(false, e, 1090));
+  TEST_ASSERT_FALSE(debounce.feed(false, e, 1120));  // stays released
+  TEST_ASSERT_TRUE(debounce.feed(true, p, 1150));    // a new press resets gaps
   TEST_ASSERT_EQUAL_UINT16(0, debounce.gaps());
+}
+
+void test_debounce_doesnt_depend_on_the_read_rate() {
+  // Read every 16 ms (the P4, and the S3 since 0.4.3): five empty reads in a
+  // row are still one press, as three were at 30 ms.
+  TouchDebounce debounce;
+  Point p{50, 50};
+  debounce.feed(true, p, 0);
+  for (uint32_t t = 16; t <= 80; t += 16) {
+    Point e{};
+    TEST_ASSERT_TRUE(debounce.feed(false, e, t));
+  }
+  TEST_ASSERT_TRUE(debounce.feed(true, p, 96));
+  TEST_ASSERT_EQUAL_UINT16(5, debounce.gaps());
+  // A 90 ms+ lift is a release whatever the rate.
+  Point e{};
+  for (uint32_t t = 112; t < 96 + TouchDebounce::kReleaseMs; t += 16) {
+    TEST_ASSERT_TRUE(debounce.feed(false, e, t));
+  }
+  TEST_ASSERT_FALSE(debounce.feed(false, e, 96 + TouchDebounce::kReleaseMs));
 }
 
 void test_hold_fires_once_despite_finger_roll() {
@@ -547,11 +568,44 @@ void test_short_slow_or_vertical_moves_are_not_flicks() {
   g.update(true, {260, 200}, 100, true);  // 40 px: too short
   TEST_ASSERT_EQUAL_INT(0, g.update(false, {}, 110, true).page_step);
   g.update(true, {300, 200}, 1000, true);
-  g.update(true, {200, 200}, 1900, true);  // 900 ms: too slow
+  g.update(true, {200, 200}, 1900, true);  // 900 ms and only 100 px: too slow, too short
   TEST_ASSERT_EQUAL_INT(0, g.update(false, {}, 1910, true).page_step);
   g.update(true, {300, 100}, 3000, true);
   g.update(true, {240, 300}, 3100, true);  // mostly vertical
   TEST_ASSERT_EQUAL_INT(0, g.update(false, {}, 3110, true).page_step);
+}
+
+void test_a_long_slow_drag_changes_page_too() {
+  Gesture g;
+  // 200 px over 2 s, moving from the start (so no hold).
+  g.update(true, {400, 240}, 0, true);
+  g.update(true, {380, 245}, 300, true);
+  g.update(true, {300, 250}, 1200, true);
+  g.update(true, {200, 252}, 2000, true);
+  TEST_ASSERT_EQUAL_INT(1, g.update(false, {}, 2010, true).page_step);
+  // Rightwards: the previous page.
+  g.update(true, {60, 240}, 3000, true);
+  g.update(true, {90, 240}, 3400, true);
+  g.update(true, {240, 250}, 5000, true);
+  TEST_ASSERT_EQUAL_INT(-1, g.update(false, {}, 5010, true).page_step);
+  // Slow and shorter than a third of the screen: nothing.
+  g.update(true, {400, 240}, 6000, true);
+  g.update(true, {370, 240}, 6300, true);
+  g.update(true, {250, 240}, 7500, true);
+  TEST_ASSERT_EQUAL_INT(0, g.update(false, {}, 7510, true).page_step);
+  // Long but too diagonal: nothing (e.g. scrolling a list).
+  g.update(true, {400, 100}, 8000, true);
+  g.update(true, {380, 120}, 8300, true);
+  g.update(true, {200, 220}, 9500, true);
+  TEST_ASSERT_EQUAL_INT(0, g.update(false, {}, 9510, true).page_step);
+}
+
+void test_a_hold_then_drag_doesnt_change_page() {
+  Gesture g;
+  g.update(true, {400, 240}, 0, true);
+  TEST_ASSERT_TRUE(g.update(true, {402, 240}, Gesture::kHoldMs, true).hold);
+  g.update(true, {150, 240}, 2000, true);
+  TEST_ASSERT_EQUAL_INT(0, g.update(false, {}, 2010, true).page_step);
 }
 
 void test_tap_tolerates_small_jitter_only() {
@@ -608,11 +662,14 @@ int main(int, char**) {
   RUN_TEST(test_running_focus_keeps_screen_on_except_display_sleep);
   RUN_TEST(test_wake_overrides_rules_for_a_while);
   RUN_TEST(test_debounce_bridges_short_gaps);
-  RUN_TEST(test_debounce_releases_after_three_empty_reads);
+  RUN_TEST(test_debounce_releases_after_90_ms_without_a_sample);
+  RUN_TEST(test_debounce_doesnt_depend_on_the_read_rate);
   RUN_TEST(test_hold_fires_once_despite_finger_roll);
   RUN_TEST(test_hold_cancelled_by_real_movement_or_setting);
   RUN_TEST(test_flicks_change_page_by_direction);
   RUN_TEST(test_short_slow_or_vertical_moves_are_not_flicks);
+  RUN_TEST(test_a_long_slow_drag_changes_page_too);
+  RUN_TEST(test_a_hold_then_drag_doesnt_change_page);
   RUN_TEST(test_tap_tolerates_small_jitter_only);
   return UNITY_END();
 }
